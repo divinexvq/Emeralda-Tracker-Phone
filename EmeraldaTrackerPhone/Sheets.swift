@@ -459,6 +459,10 @@ struct SettingsView: View {
 
             Divider().overlay(Theme.line)
 
+            SyncSettingsSection()
+
+            Divider().overlay(Theme.line)
+
             PhotoIDSettingsSection()
 
             Divider().overlay(Theme.line)

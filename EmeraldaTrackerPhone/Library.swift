@@ -18,6 +18,9 @@ final class Library {
     private var snapshotTask: Task<Void, Never>?
     private var lastPlayedConditions: [UUID: String] = [:]
     private var clearedConditions: Set<UUID> = []
+    /// Called after every save that came from this device, so sync can send the change.
+    @ObservationIgnored var onSaved: (() -> Void)?
+    @ObservationIgnored private var applyingSync = false
 
     private let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -48,6 +51,7 @@ final class Library {
         seedIfNeeded()
         stripSaleQuotes()
         captureSnapshot()
+        onSaved?()
     }
 
     var totals: PortfolioTotals {
@@ -825,6 +829,62 @@ final class Library {
         }
     }
 
+    // MARK: Sync
+
+    /// Merges records that arrived from the sync server. Records are matched by id, so
+    /// anything this device hasn't touched stays exactly as it is.
+    func applySync(_ change: SyncChange, replacingBlankStart: Bool) {
+        guard !change.isEmpty else { return }
+        if replacingBlankStart, !change.collections.isEmpty,
+           lots.isEmpty, sales.isEmpty, shows.isEmpty, collections.count == 1 {
+            // A fresh device made its own empty "Main". Use the synced collections instead.
+            collections = []
+        }
+        collections = Self.merged(collections, change.collections, removing: change.removed(.collection))
+        lots = Self.merged(lots, change.lots, removing: change.removed(.lot))
+        sales = Self.merged(sales, change.sales, removing: change.removed(.sale))
+        snapshots = Self.merged(snapshots, change.snapshots, removing: change.removed(.snapshot))
+            .sorted { $0.date < $1.date }
+        shows = Self.merged(shows, change.shows, removing: change.removed(.show), newFirst: true)
+        events = Self.merged(events, change.events, removing: change.removed(.event))
+        for lot in change.lots where lot.condition == nil {
+            lastPlayedConditions.removeValue(forKey: lot.id)
+        }
+        if collections.isEmpty {
+            collections = [CardCollection(id: UUID(), name: "Main", createdAt: .now, sortIndex: 0)]
+        }
+        applyingSync = true
+        save()
+        applyingSync = false
+    }
+
+    private static func merged<T: Identifiable>(
+        _ current: [T],
+        _ incoming: [T],
+        removing: Set<UUID>,
+        newFirst: Bool = false
+    ) -> [T] where T.ID == UUID {
+        guard !incoming.isEmpty || !removing.isEmpty else { return current }
+        var result = removing.isEmpty ? current : current.filter { !removing.contains($0.id) }
+        var position: [UUID: Int] = [:]
+        for (index, item) in result.enumerated() {
+            position[item.id] = index
+        }
+        var added: [T] = []
+        var addedIndex: [UUID: Int] = [:]
+        for item in incoming where !removing.contains(item.id) {
+            if let index = position[item.id] {
+                result[index] = item
+            } else if let index = addedIndex[item.id] {
+                added[index] = item
+            } else {
+                addedIndex[item.id] = added.count
+                added.append(item)
+            }
+        }
+        return newFirst ? added.reversed() + result : result + added
+    }
+
     private func save() {
         restorePlayedConditions()
         let document = LibraryDocument(
@@ -842,6 +902,7 @@ final class Library {
             try writeLibraryData(data)
             rememberPlayedConditions()
             saveError = nil
+            if !applyingSync { onSaved?() }
         } catch {
             saveError = "Could not save the library. \(error.localizedDescription)"
         }

@@ -5,17 +5,22 @@ struct PokemonTrackerApp: App {
     @State private var library: Library
     @State private var session: Session
     @State private var currency: CurrencyStore
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         let library = Library()
         _library = State(initialValue: library)
         _session = State(initialValue: Session())
         _currency = State(initialValue: CurrencyStore.shared)
+        SyncEngine.shared.attach(library)
     }
 
     var body: some Scene {
         WindowGroup {
             RootView()
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { SyncEngine.shared.syncSoon() }
+                }
                 .environment(library)
                 .environment(session)
                 .environment(currency)
