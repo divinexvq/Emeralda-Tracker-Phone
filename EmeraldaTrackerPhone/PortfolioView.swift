@@ -26,7 +26,6 @@ struct PortfolioView: View {
 
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                header
 
                 if library.lots.isEmpty && library.sales.isEmpty {
                     EmptyState(
@@ -119,11 +118,14 @@ struct PortfolioView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(16)
-            .padding(.bottom, 88)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
         }
-        .modifier(RetractIslandOnScroll())
+        .refreshable { await session.refreshAll(using: library) }
         .background(ScreenBackground())
+        .navigationTitle("Portfolio")
+        .navigationSubtitle(session.isRefreshing ? (session.refreshLabel ?? "Refreshing prices…") : greeting)
+        .toolbar { AppToolbar(session: session, library: library) }
         .task(id: curveKey(totals.marketValue)) {
             await rebuild()
         }
@@ -154,7 +156,7 @@ struct PortfolioView: View {
     private var greeting: String {
         let hour = Calendar.current.component(.hour, from: .now)
         let part = hour < 12 ? "Good morning" : (hour < 18 ? "Good afternoon" : "Good evening")
-        return "\(part). Here’s how your cards are doing."
+        return part
     }
 
     private var historyProgress: (done: Int, total: Int) {

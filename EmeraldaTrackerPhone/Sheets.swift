@@ -443,6 +443,22 @@ struct SettingsView: View {
 
             Divider().overlay(Theme.line)
 
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Listing")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.faint)
+                Stepper(value: Binding(
+                    get: { ListSettings.shared.markupPercent },
+                    set: { ListSettings.shared.setMarkup($0) }
+                ), in: 0...100, step: 5) {
+                    Text("List price: market +\(Int(ListSettings.shared.markupPercent.rounded()))%")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                }
+            }
+
+            Divider().overlay(Theme.line)
+
             PhotoIDSettingsSection()
 
             Divider().overlay(Theme.line)

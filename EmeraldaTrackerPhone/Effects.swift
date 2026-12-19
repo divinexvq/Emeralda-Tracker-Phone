@@ -146,35 +146,37 @@ struct SlidingPills<Item: Hashable & Identifiable>: View {
     @Namespace private var thumb
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(items) { item in
-                let selected = item == selection
-                Button {
-                    guard !selected else { return }
-                    SoundFX.shared.play(.select)
-                    withAnimation(Motion.snappy) { onSelect(item) }
-                } label: {
-                    Text(title(item))
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(selected ? Theme.ink : Theme.muted)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 5)
-                        .background {
-                            if selected {
-                                Capsule()
-                                    .fill(Theme.accentGradient)
-                                    .matchedGeometryEffect(id: "thumb", in: thumb)
-                                    .shadow(color: Theme.gold.opacity(0.35), radius: 6, y: 1)
+        GlassEffectContainer(spacing: 6) {
+            HStack(spacing: 2) {
+                ForEach(items) { item in
+                    let selected = item == selection
+                    Button {
+                        guard !selected else { return }
+                        SoundFX.shared.play(.select)
+                        withAnimation(.spring(response: 0.38, dampingFraction: 0.74)) { onSelect(item) }
+                    } label: {
+                        Text(title(item))
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundStyle(selected ? Theme.ink : Theme.muted)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .frame(minWidth: 36)
+                            .background {
+                                if selected {
+                                    Capsule()
+                                        .fill(Theme.gold.opacity(0.001))
+                                        .glassEffect(.regular.tint(Theme.gold).interactive(), in: Capsule())
+                                        .matchedGeometryEffect(id: "thumb", in: thumb)
+                                }
                             }
-                        }
-                        .contentShape(Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(3)
+            .glassEffect(.regular, in: Capsule())
         }
-        .padding(3)
-        .background(Color.white.opacity(0.045), in: Capsule())
-        .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
     }
 }
 

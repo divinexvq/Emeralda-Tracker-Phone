@@ -54,6 +54,8 @@ final class Session {
     var showLogVisible = false
     var selectedShowID: UUID?
     var moreReturnSection: AppSection = .portfolio
+    var settingsOpen = false
+    var lastActivity: AppSection = .sold
 
     private let api = PokemonAPI()
     private var searchTask: Task<Void, Never>?

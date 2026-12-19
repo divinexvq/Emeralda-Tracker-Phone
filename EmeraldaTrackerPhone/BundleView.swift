@@ -145,7 +145,6 @@ struct BundleColumn: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .modifier(RetractIslandOnScroll())
 
             if let show = library.activeShow {
                 Text("This buy is logged on \(show.name).")

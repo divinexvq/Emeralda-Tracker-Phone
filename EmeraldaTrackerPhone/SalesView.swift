@@ -11,16 +11,7 @@ struct SalesView: View {
 
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Sold")
-                            .font(.system(size: 30, weight: .bold, design: .rounded))
-                            .foregroundStyle(Theme.text)
-                    }
-                    Spacer()
-                }
-
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 12) {
                     MetricTile(label: "Total sold", value: Money.usd(all.revenue), detail: "All sales")
                     MetricTile(
                         label: "Realized profit",
@@ -92,7 +83,7 @@ struct SalesView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.bottom, 88)
+                    .padding(.bottom, 24)
                 }
             }
         }

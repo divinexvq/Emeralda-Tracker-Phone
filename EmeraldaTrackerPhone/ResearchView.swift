@@ -4,30 +4,61 @@ struct ResearchView: View {
     @Environment(Library.self) private var library
     @Environment(Session.self) private var session
     @AppStorage("PokemonTracker.searchGrid") private var gridMode = true
-    @FocusState private var searchFocused: Bool
-    @State private var highlighted: Int?
     @State private var popularSets: [CatalogSet] = []
 
     private let trending = ["Charizard", "Umbreon", "Pikachu", "Mewtwo", "Lugia", "Gengar", "Rayquaza", "Eevee"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 10)
-                .zIndex(10)
-
+            if session.tradeOpen || session.bundleOpen || !session.searchOptions.isDefault {
+                activeFilters
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+            }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .background(ScreenBackground())
+        .navigationTitle("Search")
+        .searchable(text: Binding(
+            get: { session.query },
+            set: { value in session.queryChanged(value) }
+        ), prompt: "Cards, sets or numbers")
+        .searchSuggestions {
+            ForEach(session.suggestions) { suggestion in
+                Button {
+                    pick(suggestion)
+                } label: {
+                    Label {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(suggestion.title)
+                            Text(suggestion.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } icon: {
+                        Image(systemName: suggestion.kind.symbol)
+                            .foregroundStyle(Theme.gold)
+                    }
+                }
+            }
+        }
+        .onSubmit(of: .search) { session.submitSearch() }
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                filterMenu
+                Button {
+                    SoundFX.shared.play(.toggle)
+                    withAnimation(Motion.snappy) { gridMode.toggle() }
+                } label: {
+                    Image(systemName: gridMode ? "list.bullet" : "square.grid.2x2")
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                startMenu
+            }
+        }
         .onAppear {
             session.ownedNames = Array(Set(library.lots.map(\.name))).sorted()
-            if session.query.isEmpty && !Device.isPhone { searchFocused = true }
-        }
-        .onChange(of: session.focusSearchToken) { _, _ in
-            searchFocused = true
         }
         .task {
             let all = await SetCatalog.shared.all()
@@ -36,301 +67,98 @@ struct ResearchView: View {
         }
     }
 
-    // MARK: Header
-
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 8) {
-                Text("Search")
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
-                    .foregroundStyle(Theme.text)
-                Spacer(minLength: 8)
-                if session.tradeOpen {
-                    Button("View trade") { session.showTradeSheet() }
-                        .buttonStyle(GoldButtonStyle())
-                } else if session.bundleOpen {
-                    Button("View bundle") { session.showBundleSheet() }
-                        .buttonStyle(GoldButtonStyle())
-                } else {
-                    Button {
-                        SoundFX.shared.play(.whoosh)
-                        session.openTrade()
-                    } label: {
-                        Image(systemName: "arrow.left.arrow.right")
-                    }
-                    .buttonStyle(QuietButtonStyle())
-                    Button {
-                        SoundFX.shared.play(.whoosh)
-                        session.openBundle()
-                    } label: {
-                        Label("Bundle", systemImage: "square.stack.3d.up")
-                    }
-                    .buttonStyle(GoldButtonStyle())
-                }
-            }
-            if session.tradeOpen || session.bundleOpen {
-                Text(researchSubtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            searchField
-                .zIndex(5)
-                .overlay(alignment: .topLeading) {
-                    if showSuggestions {
-                        suggestionList
-                            .offset(y: 56)
-                            .transition(.opacity.combined(with: .offset(y: -6)))
-                    }
-                }
-                .animation(Motion.snappy, value: showSuggestions)
-
-            filterBar
-        }
-    }
-
-    private var showSuggestions: Bool {
-        searchFocused && !session.suggestions.isEmpty && !session.query.trimmingCharacters(in: .whitespaces).isEmpty
-    }
-
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(searchFocused ? Theme.gold : Theme.faint)
-                .symbolEffect(.bounce, value: session.focusSearchToken)
-            TextField("Cards, sets or numbers", text: Binding(
-                get: { session.query },
-                set: { value in
-                    highlighted = nil
-                    session.queryChanged(value)
-                }
-            ))
-            .textFieldStyle(.plain)
-            .font(.system(size: 17, weight: .medium))
-            .foregroundStyle(Theme.text)
-            .focused($searchFocused)
-            .submitLabel(.search)
-            .autocorrectionDisabled()
-            #if os(iOS)
-            .textInputAutocapitalization(.never)
-            #endif
-            .onSubmit { submit() }
-            .onKeyPress(.downArrow) {
-                guard showSuggestions else { return .ignored }
-                let count = session.suggestions.count
-                highlighted = min(count - 1, (highlighted ?? -1) + 1)
-                SoundFX.shared.play(.tap)
-                return .handled
-            }
-            .onKeyPress(.upArrow) {
-                guard showSuggestions, let current = highlighted else { return .ignored }
-                highlighted = current <= 0 ? nil : current - 1
-                SoundFX.shared.play(.tap)
-                return .handled
-            }
-            .onKeyPress(.escape) {
-                if showSuggestions {
-                    session.suggestions = []
-                    return .handled
-                }
-                return .ignored
-            }
-
-            if session.isSearching {
-                ProgressView()
-                    .controlSize(.small)
-                    .transition(.scale.combined(with: .opacity))
-            }
-            if !session.query.isEmpty {
-                Button {
-                    session.queryChanged("")
-                    searchFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(Theme.faint)
-                }
-                .buttonStyle(TapButtonStyle())
-                .transition(.scale.combined(with: .opacity))
-            }
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 50)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Theme.surface)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(searchFocused ? Theme.gold.opacity(0.7) : Theme.lineStrong, lineWidth: searchFocused ? 1.5 : 1)
-        )
-        .overlay(alignment: .bottom) {
-            if session.isSearching {
-                SearchProgressBar()
-                    .padding(.horizontal, 14)
-                    .transition(.opacity)
-            }
-        }
-        .shadow(color: Theme.gold.opacity(searchFocused ? 0.22 : 0), radius: 18)
-        .animation(Motion.snappy, value: searchFocused)
-        .animation(Motion.snappy, value: session.isSearching)
-        .animation(Motion.snappy, value: session.query.isEmpty)
-    }
-
-    private var suggestionList: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(session.suggestions.enumerated()), id: \.element.id) { index, suggestion in
-                Button {
-                    pick(suggestion)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: suggestion.kind.symbol)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(Theme.gold)
-                            .frame(width: 18)
-                        Text(suggestion.title)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.text)
-                            .lineLimit(1)
-                        Spacer(minLength: 8)
-                        Text(suggestion.detail)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.faint)
-                            .lineLimit(1)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(highlighted == index ? Theme.goldDim : Color.clear)
-                    )
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .onHover { inside in if inside { highlighted = index } }
-            }
-        }
-        .padding(6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .background(Theme.surface2.opacity(0.85), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.lineStrong, lineWidth: 1))
-        .shadow(color: .black.opacity(0.5), radius: 24, y: 14)
-    }
-
-    private var filterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                viewToggles
-                filterControls
-            }
-            .padding(.vertical, 2)
-        }
-        .animation(Motion.snappy, value: session.searchOptions)
-    }
-
-    @ViewBuilder
-    private var filterControls: some View {
-        kindPills
-        languagePills
-        sortAndSet
-    }
-
-    private var viewToggles: some View {
-
-        HStack(spacing: 2) {
-            viewToggle(grid: true, symbol: "square.grid.2x2")
-            viewToggle(grid: false, symbol: "list.bullet")
-        }
-        .padding(3)
-        .background(Color.white.opacity(0.045), in: Capsule())
-        .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
-    }
-
-    private var kindPills: some View {
-        SlidingPills(
-            items: SearchOptions.Kind.allCases,
-            selection: session.searchOptions.kind,
-            title: \.title
-        ) { kind in
-            session.setSearchOptions { $0.kind = kind }
-        }
-    }
-
-    private var languagePills: some View {
-        SlidingPills(
-            items: SearchOptions.Language.allCases,
-            selection: session.searchOptions.language,
-            title: \.title
-        ) { language in
-            session.setSearchOptions { $0.language = language }
-        }
-    }
-
-    @ViewBuilder
-    private var sortAndSet: some View {
+    private var filterMenu: some View {
         Menu {
-            ForEach(SearchOptions.Sort.allCases) { sort in
-                Button {
-                    SoundFX.shared.play(.select)
-                    session.setSearchOptions { $0.sort = sort }
-                } label: {
-                    Label(sort.title, systemImage: session.searchOptions.sort == sort ? "checkmark" : sort.symbol)
+            Picker("Show", selection: Binding(
+                get: { session.searchOptions.kind },
+                set: { kind in session.setSearchOptions { $0.kind = kind } }
+            )) {
+                ForEach(SearchOptions.Kind.allCases) { Text($0.title).tag($0) }
+            }
+            Picker("Language", selection: Binding(
+                get: { session.searchOptions.language },
+                set: { language in session.setSearchOptions { $0.language = language } }
+            )) {
+                ForEach(SearchOptions.Language.allCases) { Text($0.title).tag($0) }
+            }
+            Picker("Sort", selection: Binding(
+                get: { session.searchOptions.sort },
+                set: { sort in session.setSearchOptions { $0.sort = sort } }
+            )) {
+                ForEach(SearchOptions.Sort.allCases) { Label($0.title, systemImage: $0.symbol).tag($0) }
+            }
+            if !session.searchOptions.isDefault {
+                Button("Reset filters", systemImage: "arrow.counterclockwise") {
+                    session.setSearchOptions { $0 = .standard }
                 }
             }
         } label: {
-            Label(session.searchOptions.sort.title, systemImage: "arrow.up.arrow.down")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.text)
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .background(Color.white.opacity(0.045), in: Capsule())
-        .overlay(Capsule().strokeBorder(Theme.line, lineWidth: 1))
-
-        if let setName = session.searchOptions.setName {
-            Button {
-                SoundFX.shared.play(.tap)
-                session.setSearchOptions { $0.setName = nil }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "square.stack.3d.down.right.fill")
-                    Text(setName).lineLimit(1)
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                }
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.ink)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Theme.accentGradient, in: Capsule())
-            }
-            .buttonStyle(TapButtonStyle(sound: nil))
-            .transition(.scale.combined(with: .opacity))
+            Image(systemName: session.searchOptions.isDefault ? "line.3.horizontal.decrease" : "line.3.horizontal.decrease.circle.fill")
         }
     }
 
-    private func viewToggle(grid: Bool, symbol: String) -> some View {
-        Button {
-            guard gridMode != grid else { return }
-            SoundFX.shared.play(.toggle)
-            withAnimation(Motion.snappy) { gridMode = grid }
+    private var startMenu: some View {
+        Menu {
+            Button("Add a bundle", systemImage: "square.stack.3d.up") {
+                SoundFX.shared.play(.whoosh)
+                session.openBundle()
+            }
+            .disabled(session.bundleOpen)
+            Button("Take a trade", systemImage: "arrow.left.arrow.right") {
+                SoundFX.shared.play(.whoosh)
+                session.openTrade()
+            }
+            .disabled(session.tradeOpen)
         } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(gridMode == grid ? Theme.ink : Theme.muted)
-                .frame(width: 30, height: 24)
-                .background {
-                    if gridMode == grid { Capsule().fill(Theme.accentGradient) }
+            Image(systemName: "plus")
+        }
+    }
+
+    /// Chips for the filters and mode in effect, each one removable.
+    private var activeFilters: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    if session.tradeOpen {
+                        filterChip("Taking cards in a trade", systemImage: "arrow.left.arrow.right", tint: Theme.gold) { session.showTradeSheet() }
+                    }
+                    if session.bundleOpen {
+                        filterChip("Adding to a bundle", systemImage: "square.stack.3d.up.fill", tint: Theme.gold) { session.showBundleSheet() }
+                    }
+                    if let set = session.searchOptions.setName {
+                        filterChip(set, systemImage: "xmark", tint: nil) { session.setSearchOptions { $0.setName = nil } }
+                    }
+                    if session.searchOptions.kind != .all {
+                        filterChip(session.searchOptions.kind.title, systemImage: "xmark", tint: nil) { session.setSearchOptions { $0.kind = .all } }
+                    }
+                    if session.searchOptions.language != .all {
+                        filterChip(session.searchOptions.language.title, systemImage: "xmark", tint: nil) { session.setSearchOptions { $0.language = .all } }
+                    }
+                    if session.searchOptions.sort != .best {
+                        filterChip(session.searchOptions.sort.title, systemImage: "xmark", tint: nil) { session.setSearchOptions { $0.sort = .best } }
+                    }
                 }
-                .contentShape(Capsule())
+            }
+        }
+    }
+
+    private func filterChip(_ title: String, systemImage: String, tint: Color?, action: @escaping () -> Void) -> some View {
+        Button {
+            SoundFX.shared.play(.tap)
+            withAnimation(Motion.snappy) { action() }
+        } label: {
+            HStack(spacing: 6) {
+                Text(title).lineLimit(1)
+                Image(systemName: systemImage)
+                    .font(.system(size: 10, weight: .bold))
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(tint == nil ? Theme.text : Theme.ink)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
         }
         .buttonStyle(.plain)
-        .help(grid ? "Show as a grid" : "Show as a list")
+        .glassEffect(tint.map { .regular.tint($0).interactive() } ?? .regular.interactive(), in: Capsule())
     }
 
     // MARK: Content
@@ -471,12 +299,11 @@ struct ResearchView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 4)
-            .padding(.bottom, 96)
+            .padding(.bottom, 24)
             .opacity(session.isSearching ? 0.55 : 1)
             .animation(Motion.quick, value: session.isSearching)
         }
         .scrollDismissesKeyboard(.immediately)
-        .modifier(RetractIslandOnScroll())
         .scrollContentBackground(.hidden)
         .onChange(of: session.selectedCardID) { _, id in
             guard let id, let card = session.results.first(where: { $0.id == id }) else { return }
@@ -593,10 +420,9 @@ struct ResearchView: View {
             }
             .padding(.horizontal, 16)
             .padding(.top, 8)
-            .padding(.bottom, 96)
+            .padding(.bottom, 24)
         }
         .scrollDismissesKeyboard(.immediately)
-        .modifier(RetractIslandOnScroll())
     }
 
     private func tip(_ title: String, _ example: String) -> some View {
@@ -651,17 +477,8 @@ struct ResearchView: View {
         }
     }
 
-    private func submit() {
-        if showSuggestions, let highlighted, session.suggestions.indices.contains(highlighted) {
-            pick(session.suggestions[highlighted])
-            return
-        }
-        session.submitSearch()
-    }
-
     private func pick(_ suggestion: SearchSuggestion) {
         SoundFX.shared.play(.select)
-        highlighted = nil
         switch suggestion.kind {
         case .set:
             session.query = ""

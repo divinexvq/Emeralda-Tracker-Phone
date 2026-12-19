@@ -396,12 +396,16 @@ struct PhotoIDView: View {
                     }
                 }
             }
-            .padding(16)
-            .padding(.bottom, 96)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 24)
             .animation(Motion.smooth, value: store.photos.map(\.id))
         }
-        .modifier(RetractIslandOnScroll())
         .background(ScreenBackground())
+        .navigationTitle("Scan")
+        .navigationSubtitle(scanSubtitle)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { moreMenu }
+        }
         .sheet(isPresented: $showingCamera) {
             CameraPicker { url in store.add([url]) }
                 .ignoresSafeArea()
@@ -456,43 +460,45 @@ struct PhotoIDView: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Photo ID")
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
-                    .foregroundStyle(Theme.text)
-                Spacer()
-                if !store.photos.isEmpty {
-                    Menu {
-                        Button("Paste photo", systemImage: "doc.on.clipboard") { store.paste() }
-                        ShareLink(item: spreadsheetFile(), preview: SharePreview("Photo ID results.csv")) {
-                            Label("Share spreadsheet", systemImage: "tablecells")
-                        }
-                        Button("Clear finished photos", systemImage: "trash", role: .destructive) {
-                            withAnimation(Motion.smooth) { store.clear() }
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.system(size: 20))
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
+        HStack(spacing: 10) {
+            Button {
+                SoundFX.shared.play(.press)
+                showingCamera = true
+            } label: {
+                Label("Camera", systemImage: "camera.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
             }
-            HStack(spacing: 10) {
-                Button {
-                    SoundFX.shared.play(.press)
-                    showingCamera = true
-                } label: {
-                    Label("Camera", systemImage: "camera.fill")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(GoldButtonStyle())
-                PhotosPicker(selection: $picks, maxSelectionCount: 20, matching: .images) {
-                    Label("Photos", systemImage: "photo.on.rectangle")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(QuietButtonStyle())
+            .buttonStyle(.glassProminent)
+            .tint(Theme.gold)
+            PhotosPicker(selection: $picks, maxSelectionCount: 20, matching: .images) {
+                Label("Photos", systemImage: "photo.on.rectangle")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
             }
+            .buttonStyle(.glass)
+        }
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            Button("Paste photo", systemImage: "doc.on.clipboard") { store.paste() }
+            ShareLink(item: spreadsheetFile(), preview: SharePreview("Photo ID results.csv")) {
+                Label("Share spreadsheet", systemImage: "tablecells")
+            }
+            .disabled(store.photos.isEmpty)
+            Button("Clear finished photos", systemImage: "trash", role: .destructive) {
+                withAnimation(Motion.smooth) { store.clear() }
+            }
+            .disabled(store.photos.isEmpty)
+            Divider()
+            Button("Photo ID settings", systemImage: "gearshape") {
+                session.settingsOpen = true
+            }
+        } label: {
+            Image(systemName: "ellipsis")
         }
     }
 
@@ -548,6 +554,14 @@ struct PhotoIDView: View {
             RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(Theme.lineStrong, style: StrokeStyle(lineWidth: 1.5, dash: [8, 7]))
         )
+    }
+
+    private var scanSubtitle: String {
+        let busy = store.photos.filter { $0.status.busy }.count
+        if busy > 0 { return "Identifying \(busy) \(busy == 1 ? "photo" : "photos")…" }
+        let cards = store.allCards
+        guard !cards.isEmpty else { return "Claude identifies every card" }
+        return "\(cards.count) cards · \(Money.usd(cards.compactMap(\.price).reduce(0, +)))"
     }
 
     private func spreadsheetFile() -> URL {

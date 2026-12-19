@@ -3,9 +3,6 @@ import SwiftUI
 struct RootView: View {
     @Environment(Library.self) private var library
     @Environment(Session.self) private var session
-    @State private var islandOpen = false
-    @State private var moreOpen = false
-    @State private var showingSettings = false
     @State private var showingICloudLink = false
     @State private var bundleDetent: PresentationDetent = .medium
     @State private var tradeDetent: PresentationDetent = .medium
@@ -13,29 +10,34 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var session = session
-        ZStack(alignment: .bottom) {
-            Theme.bg.ignoresSafeArea()
-            VStack(spacing: 0) {
-                if let banner = session.banner {
-                    BannerBar(banner: banner)
-                        .padding(.bottom, 4)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                        .onTapGesture { withAnimation(Motion.snappy) { session.banner = nil } }
-                }
-                section
-                    .id(session.section)
-                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        TabView(selection: tabSelection) {
+            Tab("Portfolio", systemImage: "chart.line.uptrend.xyaxis", value: AppTab.portfolio) {
+                NavigationStack { PortfolioView() }
             }
-
-            IslandBar(expanded: $islandOpen, moreOpen: $moreOpen)
-                .padding(.bottom, 4)
-                .zIndex(100)
-                .allowsHitTesting(true)
+            Tab("Collection", systemImage: "square.stack.3d.up.fill", value: AppTab.inventory) {
+                NavigationStack { InventoryView() }
+            }
+            Tab("Scan", systemImage: "camera.viewfinder", value: AppTab.photo) {
+                NavigationStack { PhotoIDView() }
+            }
+            Tab("Activity", systemImage: "clock.arrow.circlepath", value: AppTab.activity) {
+                NavigationStack { ActivityView() }
+            }
+            Tab(value: AppTab.search, role: .search) {
+                NavigationStack { ResearchView() }
+            }
         }
-        .animation(Motion.smooth, value: session.section)
+        .tint(Theme.gold)
+        .tabBarMinimizeBehavior(.onScrollDown)
+        .modifier(SessionAccessory())
+        .overlay(alignment: .top) {
+            if let banner = session.banner {
+                BannerBar(banner: banner)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .onTapGesture { withAnimation(Motion.snappy) { session.banner = nil } }
+            }
+        }
         .animation(Motion.bouncy, value: session.banner)
-        .environment(\.retractIsland, retractIsland)
         .preferredColorScheme(.dark)
         .sheet(item: $session.addRequest) { request in
             NavigationStack {
@@ -85,11 +87,13 @@ struct RootView: View {
         .sheet(isPresented: $session.startShowSheet) {
             NavigationStack { StartShowSheet() }
         }
-        .sheet(isPresented: $showingSettings) {
+        .sheet(isPresented: $session.settingsOpen) {
             NavigationStack {
                 SettingsView(libraryPath: library.fileURL.path)
                     .environment(CurrencyStore.shared)
-                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showingSettings = false } } }
+                    .navigationTitle("Settings")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { session.settingsOpen = false } } }
             }
         }
         .sheet(isPresented: $showingICloudLink) {
@@ -175,9 +179,6 @@ struct RootView: View {
         .onChange(of: library.saveError) { _, message in
             if let message { session.showBanner(message, error: true) }
         }
-        .onChange(of: moreOpen) { _, open in
-            if open { showingSettings = false }
-        }
         .sheet(isPresented: Binding(
             get: { session.showLogVisible },
             set: { session.showLogVisible = $0 }
@@ -196,101 +197,35 @@ struct RootView: View {
             .presentationContentInteraction(.scrolls)
             .onAppear { showLogDetent = .medium }
         }
-        .overlay {
-            if moreOpen && islandOpen {
-                ZStack {
-                    Color.black.opacity(0.001)
-                        .ignoresSafeArea()
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) {
-                                moreOpen = false
-                                session.dismissMoreMenu()
-                            }
-                        }
-                    MoreHub(
-                        onSettings: { showingSettings = true },
-                        onClose: { moreOpen = false }
-                    )
-                    .padding(.bottom, 78)
+    }
+
+    /// Tabs map onto the app's sections; Sold and Shows share the Activity tab.
+    private var tabSelection: Binding<AppTab> {
+        Binding(
+            get: {
+                switch session.section {
+                case .portfolio: .portfolio
+                case .inventory: .inventory
+                case .photo: .photo
+                case .research: .search
+                case .sold, .shows: .activity
                 }
-                .zIndex(110)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+            },
+            set: { tab in
+                SoundFX.shared.play(.select)
+                switch tab {
+                case .portfolio: session.section = .portfolio
+                case .inventory: session.section = .inventory
+                case .photo: session.section = .photo
+                case .search: session.section = .research
+                case .activity: session.section = session.lastActivity
+                }
             }
-        }
-        .animation(.spring(response: 0.4, dampingFraction: 0.86), value: moreOpen)
-    }
-
-    private func retractIsland() {
-        guard islandOpen else { return }
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
-            islandOpen = false
-            moreOpen = false
-        }
-    }
-
-    @ViewBuilder
-    private var section: some View {
-        if moreOpen, islandOpen, session.section == .sold {
-            SalesView()
-        } else if moreOpen, islandOpen, session.section == .shows {
-            ShowsView()
-        } else {
-            switch session.section {
-            case .portfolio: PortfolioView()
-            case .inventory: InventoryView()
-            case .sold: SalesView()
-            case .research: ResearchView()
-            case .shows: ShowsView()
-            case .photo: PhotoIDView()
-            }
-        }
-    }
-}
-
-struct MoreHub: View {
-    @Environment(Library.self) private var library
-    @Environment(Session.self) private var session
-    var onSettings: () -> Void
-    var onClose: () -> Void
-
-    var body: some View {
-        VStack(spacing: 10) {
-            moreRow("Sold", "receipt") { session.section = .sold }
-            moreRow("Shows", "storefront") { session.section = .shows }
-            moreRow(session.isRefreshing ? (session.refreshLabel ?? "Refreshing…") : "Refresh prices", "arrow.clockwise", staysOpen: true) {
-                Task { await session.refreshAll(using: library) }
-            }
-            .disabled(session.isRefreshing || library.lots.isEmpty)
-            .opacity(session.isRefreshing || library.lots.isEmpty ? 0.45 : 1)
-            moreRow("Settings", "gearshape") { onSettings() }
-        }
-        .padding(14)
-        .frame(maxWidth: 280)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Color.white.opacity(0.1), lineWidth: 1)
         )
     }
-
-    private func moreRow(_ title: String, _ symbol: String, staysOpen: Bool = false, action: @escaping () -> Void) -> some View {
-        Button {
-            action()
-            if title != "Settings" && !staysOpen { onClose() }
-        } label: {
-            HStack {
-                Image(systemName: symbol)
-                Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                Spacer()
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .background(Color.white.opacity(0.08), in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
 }
+
+enum AppTab: Hashable {
+    case portfolio, inventory, photo, activity, search
+}
+
