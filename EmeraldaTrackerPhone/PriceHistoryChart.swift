@@ -23,16 +23,19 @@ struct PriceHistoryPanel: View {
         let series = selectedSeries(history)
         let points = series?.points ?? []
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
-                Eyebrow(text: "Price history")
-                Spacer()
-                SlidingPills(items: HistoryRange.allCases, selection: range, title: \.title) { next in
-                    rangeRaw = next.rawValue
-                    hover = nil
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center) {
+                    Eyebrow(text: "Price history")
+                    Spacer(minLength: 12)
+                    rangePills
+                }
+                VStack(alignment: .leading, spacing: 10) {
+                    Eyebrow(text: "Price history")
+                    rangePills
                 }
             }
 
-            headline(points: points)
+            headline(points: points, series: series)
 
             ZStack {
                 if points.count >= 2 {
@@ -129,25 +132,46 @@ struct PriceHistoryPanel: View {
         }
     }
 
+    private var rangePills: some View {
+        SlidingPills(items: HistoryRange.allCases, selection: range, title: \.title) { next in
+            rangeRaw = next.rawValue
+            hover = nil
+        }
+    }
+
     @ViewBuilder
-    private func headline(points: [HistoryPoint]) -> some View {
+    private func headline(points: [HistoryPoint], series: HistorySeries?) -> some View {
         let first = points.first?.market
-        let latest = currentPrice ?? points.last?.market
+        // Only use the card's own price when the chart is for the same condition;
+        // otherwise compare the chart with itself so the change is honest.
+        let sameCondition = series.map { $0.condition == (pickedCondition ?? condition.rawValue) } ?? true
+        let latest = (sameCondition ? currentPrice : nil) ?? points.last?.market
         let shown = hover?.market ?? latest
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            if let shown {
-                RollingMoney(value: shown, size: 24, weight: .bold)
-            } else {
-                Text("—").figure(24, weight: .bold).foregroundStyle(Theme.faint)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                if let shown {
+                    RollingMoney(value: shown, size: 24, weight: .bold)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                } else {
+                    Text("—").figure(24, weight: .bold).foregroundStyle(Theme.faint)
+                }
+                Spacer(minLength: 8)
+                Text(hover.map { $0.date.formatted(date: .abbreviated, time: .omitted) } ?? range.longTitle.capitalized)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Theme.faint)
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
             }
             if let first, let shown, first > 0 {
                 ChangeBadge(amount: shown - first, ratio: (shown - first) / first, compact: true)
             }
-            Spacer()
-            Text(hover.map { $0.date.formatted(date: .abbreviated, time: .omitted) } ?? range.longTitle.capitalized)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.faint)
-                .contentTransition(.opacity)
+            if let series, !sameCondition {
+                Label("No \(CardCondition.resolve(pickedCondition ?? condition.rawValue).shortName) sales in this range, so this shows \(CardCondition.resolve(series.condition).shortName).", systemImage: "info.circle")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.premium)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .animation(Motion.quick, value: hover?.date)
     }

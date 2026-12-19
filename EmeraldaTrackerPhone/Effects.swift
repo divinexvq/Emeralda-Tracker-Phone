@@ -105,6 +105,8 @@ struct RollingMoney: View {
             .figure(size, weight: weight)
             .foregroundStyle(color)
             .contentTransition(.numericText(value: value))
+            .lineLimit(1)
+            .minimumScaleFactor(0.55)
             .animation(Motion.smooth, value: value)
     }
 }
@@ -127,6 +129,8 @@ struct ChangeBadge: View {
                     .opacity(0.85)
             }
         }
+        .lineLimit(1)
+        .fixedSize()
         .figure(compact ? 11 : 13, weight: .semibold)
         .foregroundStyle(color)
         .padding(.horizontal, compact ? 6 : 9)
@@ -156,6 +160,8 @@ struct SlidingPills<Item: Hashable & Identifiable>: View {
                         withAnimation(.spring(response: 0.38, dampingFraction: 0.74)) { onSelect(item) }
                     } label: {
                         Text(title(item))
+                            .lineLimit(1)
+                            .fixedSize()
                             .font(.system(size: 13, weight: .semibold, design: .rounded))
                             .foregroundStyle(selected ? Theme.ink : Theme.muted)
                             .padding(.horizontal, 12)
