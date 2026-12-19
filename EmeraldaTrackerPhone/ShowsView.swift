@@ -31,7 +31,7 @@ struct ShowsView: View {
                 .padding(16)
             }
         }
-        .background(Theme.bg)
+        .background(ScreenBackground())
         .onAppear {
             if session.selectedShowID == nil {
                 session.selectedShowID = library.activeShow?.id ?? library.shows.first?.id
@@ -56,7 +56,7 @@ struct ShowsView: View {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(show.name)
-                            .font(.system(size: 28, weight: .semibold))
+                            .font(.system(size: 30, weight: .bold, design: .rounded))
                             .foregroundStyle(Theme.text)
                         if !show.notes.isEmpty {
                             Text(show.notes)
@@ -277,7 +277,7 @@ struct ShowLogSheet: View {
             }
         }
         .padding(16)
-        .background(Theme.bg)
+        .background(ScreenBackground())
         .preferredColorScheme(.dark)
     }
 

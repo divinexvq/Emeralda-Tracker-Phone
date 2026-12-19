@@ -21,14 +21,15 @@ struct PokemonTrackerApp: App {
                 .environment(currency)
                 .preferredColorScheme(.dark)
                 .onOpenURL { url in
+                    // A photo shared to the app goes straight to Photo ID.
                     session.section = .photo
-                    PhotoIDStore.shared.importOpened(url)
-                }
-                .task {
-                    while !Task.isCancelled {
-                        PhotoIDStore.shared.ingestBotInbox()
-                        try? await Task.sleep(for: .seconds(2))
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    let copy = CardScanStore.tempFolder.appendingPathComponent(url.lastPathComponent)
+                    try? FileManager.default.removeItem(at: copy)
+                    if (try? FileManager.default.copyItem(at: url, to: copy)) != nil {
+                        CardScanStore.shared.add([copy])
                     }
+                    if scoped { url.stopAccessingSecurityScopedResource() }
                 }
         }
     }

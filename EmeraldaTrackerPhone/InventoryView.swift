@@ -3,6 +3,7 @@ import SwiftUI
 struct InventoryView: View {
     @Environment(Library.self) private var library
     @Environment(Session.self) private var session
+    @State private var historyStore = PriceHistoryStore.shared
     @State private var creatingCollection = false
     @State private var renamingCollection = false
     @State private var deletingCollection = false
@@ -51,7 +52,11 @@ struct InventoryView: View {
                 .modifier(RetractIslandOnScroll())
             }
         }
-        .background(Theme.bg)
+        .background(ScreenBackground())
+        .task(id: Set(library.lots.map(\.cardID)).sorted().joined(separator: ",")) {
+            let ids = library.lots.filter(PortfolioHistory.traceable).map(\.cardID)
+            await historyStore.loadMany(ids, .month, concurrency: 3)
+        }
         .task(id: library.lots.map { "\($0.id.uuidString):\($0.condition ?? "NM")" }.joined(separator: "|")) {
             let pending = Set(library.lots.compactMap { lot -> String? in
                 guard (lot.marketPrice ?? 0) <= 0 else { return nil }
@@ -348,9 +353,14 @@ struct InventoryView: View {
                         .lineLimit(2)
                 }
                 Spacer(minLength: 0)
-                Text("×\(lot.quantity)")
-                    .figure(13, weight: .semibold)
-                    .foregroundStyle(Theme.text)
+                VStack(alignment: .trailing, spacing: 4) {
+                    Sparkline(values: PortfolioHistory.sparkline(for: lot, history: historyStore.cached(lot.cardID, .month), japanese: nil))
+                        .frame(width: 54, height: 20)
+                        .opacity(PortfolioHistory.traceable(lot) ? 1 : 0.3)
+                    if lot.quantity > 1 {
+                        CountBadge(count: lot.quantity)
+                    }
+                }
             }
             HStack {
                 metric("Paid", Money.usd(lot.averageCost))
@@ -371,23 +381,34 @@ struct InventoryView: View {
                         .background(Theme.gold)
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 } else {
-                    Button("Sell") { session.sellRequest = SellRequest(lotID: lot.id) }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(Theme.gold)
+                    Button {
+                        SoundFX.shared.play(.press)
+                        session.sellRequest = SellRequest(lotID: lot.id)
+                    } label: {
+                        Text("Sell")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(Theme.accentGradient, in: Capsule())
+                    }
+                    .buttonStyle(TapButtonStyle(sound: nil))
                     Button("Remove") { session.removeRequest = RemoveRequest(lotID: lot.id) }
                         .buttonStyle(.borderless)
                         .foregroundStyle(Theme.muted)
                 }
             }
         }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 8)
-        .background((session.tradeOpen ? giving : (chosen || selected)) ? Theme.goldDim : Color.clear)
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(session.tradeOpen && giving ? Theme.gold.opacity(0.75) : Color.clear, lineWidth: 1)
+        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill((session.tradeOpen ? giving : (chosen || selected)) ? Theme.goldDim : Theme.surface.opacity(0.7))
         )
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder((session.tradeOpen ? giving : selected) ? Theme.gold.opacity(0.6) : Theme.line, lineWidth: 1)
+        )
         .contentShape(Rectangle())
     }
 

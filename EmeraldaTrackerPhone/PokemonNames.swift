@@ -20,6 +20,20 @@ enum PokemonNames {
         .filter { $0.key.count >= 2 }
         .sorted { $0.key.count > $1.key.count }
 
+    /// Every English species name, for search suggestions and typo hints.
+    static let englishNames: [String] = (table?.english ?? []).filter { !$0.isEmpty }
+
+    /// Lower-case words that make up species names ("mr", "mime", "charizard").
+    static let englishTokens: Set<String> = Set(
+        englishNames.flatMap { name in
+            name.lowercased()
+                .folding(options: .diacriticInsensitive, locale: nil)
+                .split { !$0.isLetter && !$0.isNumber }
+                .map(String.init)
+        }
+        .filter { $0.count >= 3 }
+    )
+
     // MARK: Owners ("Brock's Onix", "Team Rocket's Mewtwo ex")
 
     // Printed as name + の (Japanese), 의 (Korean) or 的 (Chinese). "Team Rocket" is spelled by era below.
@@ -169,14 +183,4 @@ enum PokemonNames {
         return best
     }
 
-    static func fillEnglishName(_ reading: inout CardReading) {
-        guard reading.isForeign || reading.name.unicodeScalars.contains(where: { $0.value > 0x2FFF }) else { return }
-        if let name = english(fromPrinted: reading.name, copyrightYear: Int(reading.copyrightYear)) {
-            reading.englishName = name
-            reading.englishNameSource = "translated from “\(reading.name)”"
-        } else if let dex = Int(reading.dexNumber), let name = english(dex: dex) {
-            reading.englishName = name
-            reading.englishNameSource = "from Pokédex number \(dex)"
-        }
-    }
 }

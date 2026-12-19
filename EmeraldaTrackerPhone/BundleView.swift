@@ -405,6 +405,6 @@ struct BundleColumn: View {
               let message = library.addBundle(lines: lines, collectionID: destination, acquiredAt: acquiredAt) else { return }
         session.closeBundle()
         session.section = .inventory
-        session.showBanner(message)
+        session.showBanner(message, sound: .coin)
     }
 }

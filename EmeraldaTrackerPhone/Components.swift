@@ -69,14 +69,15 @@ struct CardThumb: View {
     }
 
     private var cardFill: some View {
-        AsyncImage(url: URL(string: urlString ?? "")) { phase in
-            switch phase {
-            case .success(let image):
-                image.resizable().scaledToFill()
-            default:
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(Theme.surface2)
-            }
+        RemoteImage(url: URL(string: urlString ?? "")) {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(Theme.surface2)
+                .overlay(
+                    Image(systemName: "photo")
+                        .font(.system(size: max(8, width * 0.22)))
+                        .foregroundStyle(Theme.faint.opacity(0.5))
+                )
+                .shimmer(urlString?.isEmpty == false)
         }
     }
 }
@@ -127,15 +128,25 @@ struct MetricTile: View {
     var detail: String?
     var valueColor: Color = Theme.text
     var detailColor: Color = Theme.muted
+    var symbol: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Eyebrow(text: label)
+            HStack(spacing: 6) {
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(Theme.gold.opacity(0.8))
+                }
+                Eyebrow(text: label)
+            }
             Text(value)
-                .figure(20, weight: .semibold)
+                .figure(21, weight: .semibold)
                 .foregroundStyle(valueColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
+                .contentTransition(.numericText())
+                .animation(Motion.smooth, value: value)
             if let detail {
                 Text(detail)
                     .font(.system(size: 12))
@@ -144,7 +155,8 @@ struct MetricTile: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface()
+        .cardSurface(padding: 14, radius: 14)
+        .hoverLift(scale: 1.015, lift: 2)
     }
 }
 
@@ -155,14 +167,14 @@ struct GainText: View {
 
     var body: some View {
         if let amount {
-            let color: Color = amount > 0.004 ? Theme.up : (amount < -0.004 ? Theme.down : Theme.muted)
+            let color = Theme.tone(amount)
             VStack(alignment: alignment, spacing: 1) {
                 Text(Money.signedUSD(amount))
                     .foregroundStyle(color)
                 if let ratio {
                     Text(Money.signedPercent(ratio))
-                        .font(.system(size: 11))
-                        .foregroundStyle(color)
+                        .font(.system(size: 11, design: .rounded))
+                        .foregroundStyle(color.opacity(0.85))
                 }
             }
         } else {
@@ -176,43 +188,64 @@ struct PillButton: View {
     var title: String
     var selected: Bool
     var action: () -> Void
+    @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            SoundFX.shared.play(.select)
+            withAnimation(Motion.snappy) { action() }
+        } label: {
             Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(selected ? Theme.ink : Theme.muted)
+                .font(.system(size: 12, weight: .semibold, design: .rounded))
+                .foregroundStyle(selected ? Theme.ink : (hovering ? Theme.text : Theme.muted))
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background(selected ? Theme.gold : Color.white.opacity(0.04))
-                .clipShape(Capsule())
+                .background {
+                    if selected {
+                        Capsule().fill(Theme.accentGradient)
+                    } else {
+                        Capsule().fill(Color.white.opacity(hovering ? 0.09 : 0.045))
+                    }
+                }
+                .overlay(Capsule().strokeBorder(selected ? Color.clear : Theme.line, lineWidth: 1))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(Motion.quick, value: hovering)
     }
 }
 
+/// Floating toast at the top of the content area.
 struct BannerBar: View {
     var banner: Banner
 
     var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: banner.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+        HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill((banner.isError ? Theme.down : Theme.up).opacity(0.18))
+                    .frame(width: 26, height: 26)
+                Image(systemName: banner.isError ? "exclamationmark.triangle.fill" : "checkmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(banner.isError ? Theme.down : Theme.up)
+                    .symbolEffect(.bounce, value: banner.text)
+            }
             Text(banner.text)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Theme.text)
                 .lineLimit(2)
-            Spacer(minLength: 0)
         }
-        .font(.system(size: 13, weight: .medium))
-        .foregroundStyle(banner.isError ? Theme.down : Theme.up)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Theme.line, lineWidth: 1)
-        )
+        .padding(.leading, 8)
+        .padding(.trailing, 16)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule())
+        .background(Theme.surface2.opacity(0.7), in: Capsule())
+        .overlay(Capsule().strokeBorder((banner.isError ? Theme.down : Theme.gold).opacity(0.35), lineWidth: 1))
+        .shadow(color: .black.opacity(0.45), radius: 20, y: 10)
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 16)
-        .padding(.top, 12)
+        .padding(.top, 8)
     }
 }
 
@@ -220,25 +253,52 @@ struct EmptyState: View {
     var title: String
     var message: String
     var button: String?
+    var symbol: String = "sparkles"
     var action: (() -> Void)?
 
+    init(title: String, message: String, button: String? = nil, symbol: String = "sparkles", action: (() -> Void)? = nil) {
+        self.title = title
+        self.message = message
+        self.button = button
+        self.symbol = symbol
+        self.action = action
+    }
+
+    @State private var float = false
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(Theme.text)
-            Text(message)
-                .font(.system(size: 14))
-                .foregroundStyle(Theme.muted)
-                .frame(maxWidth: 460, alignment: .leading)
-            if let button, let action {
-                Button(button, action: action)
-                    .buttonStyle(GoldButtonStyle())
-                    .padding(.top, 6)
+        HStack(alignment: .center, spacing: 22) {
+            ZStack {
+                Circle()
+                    .fill(Theme.goldDim)
+                    .frame(width: 78, height: 78)
+                    .blur(radius: float ? 6 : 2)
+                Image(systemName: symbol)
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(Theme.accentGradient)
+                    .offset(y: float ? -3 : 3)
+            }
+            .onAppear {
+                withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) { float = true }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(title)
+                    .font(.system(size: 21, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.text)
+                Text(message)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: 480, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let button, let action {
+                    Button(button, action: action)
+                        .buttonStyle(GoldButtonStyle())
+                        .padding(.top, 6)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface()
+        .cardSurface(padding: 22, radius: 18)
     }
 }
 

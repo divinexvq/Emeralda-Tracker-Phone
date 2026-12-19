@@ -254,7 +254,7 @@ struct SellBundleSheet: View {
         }
         guard lines.count == draftedLots.count,
               let message = library.sellBundle(lines: lines, date: soldAt, notes: notes) else { return }
-        session.showBanner(message)
+        session.showBanner(message, sound: .sale)
         onSold()
         dismiss()
     }

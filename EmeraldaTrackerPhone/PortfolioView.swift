@@ -1,177 +1,120 @@
 import Charts
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct PortfolioView: View {
     @Environment(Library.self) private var library
     @Environment(Session.self) private var session
+    @State private var store = PriceHistoryStore.shared
+    @AppStorage("PokemonTracker.curveMode") private var modeRaw = CurveMode.sinceAdded.rawValue
+    @State private var curve: [ChartDay]?
+    @State private var movers: [Mover] = []
+    @State private var loadingHistory = false
+
+    private var mode: CurveMode { CurveMode(rawValue: modeRaw) ?? .sinceAdded }
 
     var body: some View {
         let quote = session.price(for:)
         let totals = PortfolioMath.totals(lots: library.lots, sales: library.sales, quote: quote)
-        let points = PortfolioMath.dailySeries(library.snapshots, in: session.chartRange)
-        let growth = PortfolioMath.growth(of: points)
-        let holdings = PortfolioMath.sorted(library.lots, by: .value, quote: quote).prefix(6)
-        let recent = library.sales.sorted { $0.soldAt > $1.soldAt }.prefix(6)
+        let fallback = PortfolioMath.dailySeries(library.snapshots, in: session.chartRange)
+        let points = curve ?? fallback
+        let holdings = Array(PortfolioMath.sorted(library.lots, by: .value, quote: quote).prefix(8))
+        let recent = Array(library.sales.sorted { $0.soldAt > $1.soldAt }.prefix(6))
         let collections = PortfolioMath.breakdown(collections: library.collections, lots: library.lots, quote: quote)
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Portfolio")
-                            .font(.system(size: 28, weight: .semibold))
-                            .foregroundStyle(Theme.text)
-                    }
-                    Spacer()
-                }
+            VStack(alignment: .leading, spacing: 20) {
+                header
 
                 if library.lots.isEmpty && library.sales.isEmpty {
                     EmptyState(
-                        title: "Your inventory is empty",
-                        message: "Search a card, add what you own, and this page will track value, cost, growth, and sales. Prices come from TCGPlayer.",
-                        button: "Research cards"
+                        title: "Start your collection",
+                        message: "Search any card, add what you own, and this page tracks its value every day with TCGplayer price history — gains, losses, and your biggest movers.",
+                        button: "Search cards",
+                        symbol: "rectangle.stack.badge.plus"
                     ) {
                         session.section = .research
                     }
+                    .appear(1)
                 } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Eyebrow(text: "Inventory value")
-                        Text(Money.usd(totals.marketValue))
-                            .figure(46, weight: .semibold)
-                            .foregroundStyle(Theme.text)
-                        growthLine(growth)
-                        if totals.unpricedUnits > 0 {
-                            Text("\(totals.unpricedUnits) \(totals.unpricedUnits == 1 ? "card is" : "cards are") missing a market price and counted at cost.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.faint)
-                        }
-                    }
+                    PortfolioHero(
+                        points: points,
+                        currentValue: totals.marketValue,
+                        range: session.chartRange,
+                        mode: mode,
+                        fromHistory: curve != nil,
+                        loading: loadingHistory,
+                        progress: historyProgress,
+                        unpricedUnits: totals.unpricedUnits,
+                        onRange: { session.chartRange = $0 },
+                        onMode: { modeRaw = $0.rawValue }
+                    )
+                    .appear(0)
 
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 12) {
-                        MetricTile(
-                            label: "On hand",
-                            value: "\(totals.units)",
-                            detail: "\(totals.lots) \(totals.lots == 1 ? "lot" : "lots")"
-                        )
-                        MetricTile(
-                            label: "Cost basis",
-                            value: Money.usd(totals.costBasis),
-                            detail: "What the cards on hand cost"
-                        )
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 168), spacing: 12)], spacing: 12) {
+                        MetricTile(label: "On hand", value: "\(totals.units)", detail: "\(totals.lots) \(totals.lots == 1 ? "lot" : "lots")", symbol: "square.stack.3d.up.fill")
+                        MetricTile(label: "Cost basis", value: Money.usd(totals.costBasis), detail: "What the cards on hand cost", symbol: "dollarsign.circle.fill")
                         MetricTile(
                             label: "Unrealized",
                             value: Money.signedUSD(totals.unrealized),
                             detail: totals.unrealizedRatio.map(Money.signedPercent) ?? "No priced cards yet",
-                            valueColor: tone(totals.unrealized),
-                            detailColor: tone(totals.unrealized)
+                            valueColor: Theme.tone(totals.unrealized),
+                            detailColor: Theme.tone(totals.unrealized),
+                            symbol: "chart.line.uptrend.xyaxis"
                         )
-                        MetricTile(
-                            label: "Total sold",
-                            value: Money.usd(totals.revenue),
-                            detail: "\(totals.soldUnits) \(totals.soldUnits == 1 ? "card" : "cards")"
-                        )
+                        MetricTile(label: "Total sold", value: Money.usd(totals.revenue), detail: "\(totals.soldUnits) \(totals.soldUnits == 1 ? "card" : "cards")", symbol: "cart.fill")
                         MetricTile(
                             label: "Realized profit",
                             value: Money.signedUSD(totals.realized),
                             detail: "Sale price minus what you paid",
-                            valueColor: tone(totals.realized),
-                            detailColor: tone(totals.realized)
+                            valueColor: Theme.tone(totals.realized),
+                            detailColor: Theme.tone(totals.realized),
+                            symbol: "banknote.fill"
                         )
                     }
+                    .appear(1)
 
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Eyebrow(text: "Inventory growth")
-                            Spacer()
-                            HStack(spacing: 6) {
-                                ForEach(ChartRange.allCases) { range in
-                                    PillButton(title: range.title, selected: session.chartRange == range) {
-                                        session.chartRange = range
-                                    }
-                                }
-                            }
-                        }
-                        HStack {
-                            Spacer()
-                            legend
-                        }
-                        if points.count >= 2 {
-                            ValueChart(points: points, range: session.chartRange)
-                                .frame(height: 230)
-                            Text("\(Money.signedUSD(growth.deltaValue)) value · \(signedCount(growth.deltaUnits)) cards over \(session.chartRange.title)")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.muted)
-                        } else {
-                            Text("Growth shows up after the next add, sale, or price refresh. Each change is kept so the line can start today.")
-                                .font(.system(size: 13))
-                                .foregroundStyle(Theme.muted)
-                                .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
-                        }
+                    if !movers.isEmpty {
+                        moversSection.appear(2)
                     }
-                    .cardSurface()
 
-                    HStack(alignment: .top, spacing: 16) {
-                        panel(title: "Largest holdings") {
-                            if holdings.isEmpty {
-                                Text("Nothing on hand.")
-                                    .foregroundStyle(Theme.muted)
-                            } else {
-                                ForEach(Array(holdings)) { lot in
-                                    Button {
+                    if !holdings.isEmpty {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                Eyebrow(text: "Top holdings")
+                                Spacer()
+                                Button("See all") {
+                                    session.section = .inventory
+                                }
+                                .buttonStyle(TapButtonStyle())
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(Theme.gold)
+                            }
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 100, maximum: 140), spacing: 10)], spacing: 12) {
+                                ForEach(Array(holdings.enumerated()), id: \.element.id) { index, lot in
+                                    HoldingTile(lot: lot, quote: session.price(for: lot)) {
+                                        SoundFX.shared.play(.select)
                                         session.selectedLotID = lot.id
                                         session.section = .inventory
-                                    } label: {
-                                        holdingRow(lot)
                                     }
-                                    .buttonStyle(.plain)
+                                    .appear(index + 3, step: 0.03)
                                 }
                             }
                         }
-                        panel(title: "Latest sales") {
-                            if recent.isEmpty {
-                                Text("No sales yet.")
-                                    .foregroundStyle(Theme.muted)
-                            } else {
-                                ForEach(Array(recent)) { sale in
-                                    Button {
-                                        session.selectedSaleID = sale.id
-                                        session.section = .sold
-                                    } label: {
-                                        saleRow(sale)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                        }
+                        .cardSurface(padding: 16, radius: 18)
+                        .appear(3)
                     }
 
-                    VStack(alignment: .leading, spacing: 10) {
-                        Eyebrow(text: "Collections")
-                        ForEach(collections) { row in
-                            Button {
-                                session.collectionFilter = row.id.uuidString
-                                session.section = .inventory
-                            } label: {
-                                HStack {
-                                    Text(row.name)
-                                        .foregroundStyle(Theme.text)
-                                    Spacer()
-                                    Text("\(row.units) on hand")
-                                        .foregroundStyle(Theme.muted)
-                                    Text(Money.usd(row.value))
-                                        .figure(13, weight: .semibold)
-                                        .foregroundStyle(Theme.text)
-                                        .frame(width: 110, alignment: .trailing)
-                                }
-                                .font(.system(size: 13))
-                            }
-                            .buttonStyle(.plain)
-                        }
+                    VStack(alignment: .leading, spacing: 16) {
+                        collectionsPanel(collections, total: totals.marketValue)
+                        salesPanel(recent)
                     }
-                    .cardSurface()
+                    .appear(4)
 
-                    Text("TCGPlayer prices load when you search or refresh, and they are not saved on this Mac. Inventory, what you paid, and sales stay in a local file.")
-                        .font(.system(size: 12))
+                    Text("Values use TCGplayer market prices. The line is rebuilt from TCGplayer’s price history for each card you hold, so it has a real shape from day one. Graded cards and cards with your own price stay at the price you set.")
+                        .font(.system(size: 11))
                         .foregroundStyle(Theme.faint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -179,174 +122,533 @@ struct PortfolioView: View {
             .padding(16)
             .padding(.bottom, 88)
         }
-        .background(Theme.bg)
-    }
-
-    private var legend: some View {
-        HStack(spacing: 12) {
-            labelDot(Theme.gold, "Value")
-            labelDot(Color.white.opacity(0.45), "Cost")
+        .modifier(RetractIslandOnScroll())
+        .background(ScreenBackground())
+        .task(id: curveKey(totals.marketValue)) {
+            await rebuild()
         }
     }
 
-    private func labelDot(_ color: Color, _ title: String) -> some View {
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Portfolio")
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .foregroundStyle(Theme.text)
+                Text(session.isRefreshing ? (session.refreshLabel ?? "Refreshing…") : greeting)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            Button {
+                Task { await session.refreshAll(using: library) }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .symbolEffect(.pulse, isActive: session.isRefreshing)
+            }
+            .buttonStyle(QuietButtonStyle())
+            .disabled(session.isRefreshing || library.lots.isEmpty)
+        }
+    }
+
+    private var greeting: String {
+        let hour = Calendar.current.component(.hour, from: .now)
+        let part = hour < 12 ? "Good morning" : (hour < 18 ? "Good afternoon" : "Good evening")
+        return "\(part). Here’s how your cards are doing."
+    }
+
+    private var historyProgress: (done: Int, total: Int) {
+        let range = PortfolioHistory.historyRange(for: session.chartRange)
+        let ids = Set(library.lots.filter(PortfolioHistory.traceable).map(\.cardID))
+        let done = ids.filter { store.cached($0, range) != nil }.count
+        return (done, ids.count)
+    }
+
+    // MARK: Movers
+
+    private var moversSection: some View {
+        let gainers = movers.filter { $0.change > 0.004 }.sorted { $0.change > $1.change }.prefix(5)
+        let losers = movers.filter { $0.change < -0.004 }.sorted { $0.change < $1.change }.prefix(5)
+        return VStack(alignment: .leading, spacing: 12) {
+            moverColumn(title: "Biggest gains", symbol: "arrow.up.right.circle.fill", tint: Theme.up, rows: Array(gainers), empty: "Nothing went up over the \(session.chartRange.longTitle).")
+            moverColumn(title: "Biggest drops", symbol: "arrow.down.right.circle.fill", tint: Theme.down, rows: Array(losers), empty: "Nothing went down over the \(session.chartRange.longTitle).")
+        }
+    }
+
+    private func moverColumn(title: String, symbol: String, tint: Color, rows: [Mover], empty: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .foregroundStyle(tint)
+                Eyebrow(text: title)
+                Spacer()
+                Text(session.chartRange.title)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(Theme.faint)
+            }
+            if rows.isEmpty {
+                Text(empty)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.muted)
+                    .padding(.vertical, 6)
+            } else {
+                ForEach(Array(rows.enumerated()), id: \.element.id) { index, mover in
+                    Button {
+                        SoundFX.shared.play(.select)
+                        session.selectedLotID = mover.lot.id
+                        session.section = .inventory
+                    } label: {
+                        HStack(spacing: 10) {
+                            CardThumb(urlString: mover.lot.imageSmall, width: 30, grade: mover.lot.grade)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(mover.lot.name)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                                Text("\(Money.usd(mover.startPrice)) → \(Money.usd(mover.nowPrice))\(mover.lot.quantity > 1 ? " · ×\(mover.lot.quantity)" : "")")
+                                    .font(.system(size: 11, design: .rounded))
+                                    .foregroundStyle(Theme.faint)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 6)
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(Money.signedUSD(mover.change))
+                                    .figure(13, weight: .semibold)
+                                    .foregroundStyle(tint)
+                                if let ratio = mover.ratio {
+                                    Text(Money.signedPercent(ratio))
+                                        .figure(11, weight: .semibold)
+                                        .foregroundStyle(tint)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1)
+                                        .background(tint.opacity(0.13), in: Capsule())
+                                }
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverHighlight(radius: 10)
+                    .appear(index, step: 0.04)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(padding: 16, radius: 18)
+    }
+
+    // MARK: Panels
+
+    private func collectionsPanel(_ rows: [CollectionBreakdown], total: Double) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Eyebrow(text: "Collections")
+            ForEach(rows) { row in
+                Button {
+                    SoundFX.shared.play(.select)
+                    session.collectionFilter = row.id.uuidString
+                    session.section = .inventory
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(row.name)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Theme.text)
+                            Spacer()
+                            Text("\(row.units) cards")
+                                .font(.system(size: 11))
+                                .foregroundStyle(Theme.faint)
+                            Text(Money.usd(row.value))
+                                .figure(13, weight: .semibold)
+                                .foregroundStyle(Theme.text)
+                                .frame(minWidth: 90, alignment: .trailing)
+                        }
+                        GeometryReader { geometry in
+                            let share = total > 0 ? row.value / total : 0
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.06))
+                                Capsule()
+                                    .fill(Theme.accentGradient)
+                                    .frame(width: max(4, geometry.size.width * share))
+                            }
+                        }
+                        .frame(height: 5)
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverHighlight(radius: 10)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(padding: 16, radius: 18)
+    }
+
+    private func salesPanel(_ recent: [SaleRecord]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Eyebrow(text: "Latest sales")
+            if recent.isEmpty {
+                Text("No sales yet.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted)
+            } else {
+                ForEach(recent) { sale in
+                    Button {
+                        SoundFX.shared.play(.select)
+                        session.selectedSaleID = sale.id
+                        session.section = .sold
+                    } label: {
+                        HStack(spacing: 10) {
+                            CardThumb(urlString: sale.imageSmall, width: 30, grade: sale.grade)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(sale.name)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(Theme.text)
+                                    .lineLimit(1)
+                                Text(sale.soldAt.formatted(date: .abbreviated, time: .omitted))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Theme.faint)
+                            }
+                            Spacer(minLength: 8)
+                            VStack(alignment: .trailing, spacing: 2) {
+                                Text(Money.usd(sale.revenue))
+                                    .figure(13, weight: .semibold)
+                                    .foregroundStyle(Theme.text)
+                                Text(Money.signedUSD(sale.profit))
+                                    .figure(11)
+                                    .foregroundStyle(Theme.tone(sale.profit))
+                            }
+                        }
+                        .padding(.vertical, 3)
+                        .padding(.horizontal, 6)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hoverHighlight(radius: 10)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(padding: 16, radius: 18)
+    }
+
+    // MARK: History
+
+    private func curveKey(_ value: Double) -> String {
+        let lots = library.lots.map { lot in
+            "\(lot.id.uuidString.prefix(8))\(lot.quantity)\(lot.averageCost)\(lot.acquiredAt.timeIntervalSince1970)\(lot.condition ?? "")\(lot.grade ?? "")\(lot.priceOverride ?? -1)"
+        }
+        .joined()
+        return "\(session.chartRange.rawValue)|\(modeRaw)|\(Int(value * 100))|\(lots.hashValue)"
+    }
+
+    private func rebuild() async {
+        let range = session.chartRange
+        let historyRange = PortfolioHistory.historyRange(for: range)
+        compute(range: range, historyRange: historyRange)
+        let ids = Array(Set(library.lots.filter(PortfolioHistory.traceable).map(\.cardID)))
+        let missing = ids.filter { id in
+            guard let hit = store.cached(id, historyRange) else { return true }
+            return Date().timeIntervalSince(hit.fetchedAt) > historyRange.freshFor
+        }
+        guard !missing.isEmpty else { return }
+        loadingHistory = true
+        await store.loadMany(missing, historyRange)
+        loadingHistory = false
+        guard !Task.isCancelled else { return }
+        withAnimation(Motion.smooth) {
+            compute(range: range, historyRange: historyRange)
+        }
+    }
+
+    private func compute(range: ChartRange, historyRange: HistoryRange) {
+        let lots = library.lots
+        let lookup: (String) -> CardHistory? = { store.cached($0, historyRange) }
+        curve = PortfolioHistory.curve(
+            lots: lots,
+            range: range,
+            mode: mode,
+            history: lookup,
+            japanese: { _ in nil },
+            unitValueNow: { PortfolioMath.unitValue($0, quote: session.price(for: $0)) },
+            snapshots: library.snapshots
+        )
+        movers = PortfolioHistory.movers(
+            lots: lots,
+            range: range,
+            history: lookup,
+            japanese: { _ in nil },
+            unitMarketNow: { PortfolioMath.unitMarket($0, quote: session.price(for: $0)) }
+        )
+    }
+}
+
+// MARK: - Hero
+
+/// Big value, change for the range, and the interactive chart. Hover the line to see any day.
+private struct PortfolioHero: View {
+    var points: [ChartDay]
+    var currentValue: Double
+    var range: ChartRange
+    var mode: CurveMode
+    var fromHistory: Bool
+    var loading: Bool
+    var progress: (done: Int, total: Int)
+    var unpricedUnits: Int
+    var onRange: (ChartRange) -> Void
+    var onMode: (CurveMode) -> Void
+
+    @State private var hover: ChartDay?
+
+    var body: some View {
+        let first = points.first
+        let shownValue = hover?.marketValue ?? currentValue
+        let base = first?.marketValue ?? 0
+        let delta = shownValue - base
+        let ratio = base > 0.009 ? delta / base : nil
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
+                Eyebrow(text: hover == nil ? "Collection value" : hover!.date.formatted(date: .abbreviated, time: .omitted))
+                RollingMoney(value: shownValue, size: 40, weight: .bold)
+                    .shadow(color: Theme.gold.opacity(0.18), radius: 20)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                HStack(spacing: 8) {
+                    if points.count >= 2 {
+                        ChangeBadge(amount: delta, ratio: ratio)
+                        Text(hover == nil ? range.longTitle : "since \(first?.date.formatted(date: .abbreviated, time: .omitted) ?? "")")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Theme.faint)
+                            .lineLimit(1)
+                    } else {
+                        Text("Your line appears once prices load.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.faint)
+                    }
+                }
+            }
+
+            ZStack(alignment: .topLeading) {
+                if points.count >= 2 {
+                    PortfolioChart(points: points, range: range, hover: $hover)
+                        .frame(height: 210)
+                        .id("\(range.rawValue)|\(mode.rawValue)|\(fromHistory)")
+                        .transition(.opacity)
+                } else {
+                    SkeletonBlock(height: 210, radius: 14)
+                }
+            }
+            .animation(Motion.smooth, value: range)
+
+            VStack(spacing: 8) {
+                SlidingPills(items: ChartRange.allCases, selection: range, title: \.title, onSelect: onRange)
+                SlidingPills(items: CurveMode.allCases, selection: mode, title: \.title, onSelect: onMode)
+            }
+            .frame(maxWidth: .infinity)
+
+            HStack(spacing: 14) {
+                legendDot(Theme.gold, "Value")
+                legendDot(Color.white.opacity(0.45), "Cost", dashed: true)
+                Spacer()
+                if loading && progress.total > 0 {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("Loading price history \(progress.done) of \(progress.total)")
+                            .contentTransition(.numericText())
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.faint)
+                    .transition(.opacity)
+                } else if fromHistory {
+                    Label("TCGplayer price history", systemImage: "checkmark.seal.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.faint)
+                } else if unpricedUnits > 0 {
+                    Text("\(unpricedUnits) \(unpricedUnits == 1 ? "card has" : "cards have") no market price and count at cost.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.faint)
+                }
+            }
+            .animation(Motion.quick, value: loading)
+        }
+        .cardSurface(padding: 16, radius: 22)
+    }
+
+    private func legendDot(_ color: Color, _ title: String, dashed: Bool = false) -> some View {
         HStack(spacing: 6) {
-            Circle().fill(color).frame(width: 7, height: 7)
+            if dashed {
+                Capsule().fill(color).frame(width: 12, height: 2)
+            } else {
+                Circle().fill(color).frame(width: 7, height: 7)
+            }
             Text(title)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Theme.muted)
         }
     }
-
-    private func growthLine(_ growth: GrowthSummary) -> some View {
-        Group {
-            if growth.hasHistory {
-                let percent = growth.percent.map { " (" + Money.signedPercent($0) + ")" } ?? ""
-                Text(Money.signedUSD(growth.deltaValue) + percent + " · " + session.chartRange.title)
-                    .figure(14, weight: .medium)
-                    .foregroundStyle(tone(growth.deltaValue))
-            } else {
-                Text("Change over \(session.chartRange.title) appears after another value update.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.faint)
-            }
-        }
-    }
-
-    private func tone(_ value: Double) -> Color {
-        if value > 0.004 { return Theme.up }
-        if value < -0.004 { return Theme.down }
-        return Theme.muted
-    }
-
-    private func signedCount(_ value: Int) -> String {
-        if value > 0 { return "+\(value)" }
-        return "\(value)"
-    }
-
-    private func panel<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Eyebrow(text: title)
-            content()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .cardSurface()
-    }
-
-    private func holdingRow(_ lot: Lot) -> some View {
-        HStack(spacing: 10) {
-            CardThumb(urlString: lot.imageSmall, width: 32, grade: lot.grade)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(lot.name)
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                Text("\(lot.quantity) · \(VariantName.display(lot.variant))")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.faint)
-            }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(Money.usd(PortfolioMath.value(lot, quote: session.price(for: lot))))
-                    .figure(13, weight: .semibold)
-                    .foregroundStyle(Theme.text)
-                GainText(amount: PortfolioMath.gainAmount(lot, quote: session.price(for: lot)), ratio: nil)
-                    .font(.system(size: 11))
-            }
-        }
-    }
-
-    private func saleRow(_ sale: SaleRecord) -> some View {
-        HStack(spacing: 10) {
-            CardThumb(urlString: sale.imageSmall, width: 32, grade: sale.grade)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(sale.name)
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                Text(sale.soldAt.formatted(date: .abbreviated, time: .omitted))
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.faint)
-            }
-            Spacer(minLength: 8)
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(Money.usd(sale.revenue))
-                    .figure(13, weight: .semibold)
-                    .foregroundStyle(Theme.text)
-                Text(Money.signedUSD(sale.profit))
-                    .figure(11)
-                    .foregroundStyle(tone(sale.profit))
-            }
-        }
-    }
 }
 
-struct ValueChart: View {
+struct PortfolioChart: View {
     var points: [ChartDay]
     var range: ChartRange
+    @Binding var hover: ChartDay?
+    @State private var reveal: CGFloat = 0
 
     var body: some View {
         let rate = CurrencyStore.shared.fromUSD(1)
-        let stride = range.days == 7 ? 1 : (range.days == 30 ? 5 : 15)
+        let values = points.flatMap { [$0.marketValue, $0.costBasis] }
+        let low = (values.min() ?? 0) * rate
+        let high = (values.max() ?? 0) * rate
+        let pad = max((high - low) * 0.12, max(high * 0.02, 1))
+        let baseline = max(0, low - pad)
         Chart {
             ForEach(points) { point in
                 AreaMark(
                     x: .value("Date", point.date),
-                    y: .value("Amount", point.marketValue * rate),
-                    series: .value("Series", "Value")
+                    yStart: .value("Base", baseline),
+                    yEnd: .value("Value", point.marketValue * rate)
                 )
-                .interpolationMethod(.catmullRom)
-                .foregroundStyle(
-                    LinearGradient(
-                        colors: [Theme.gold.opacity(0.34), Theme.gold.opacity(0.02)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
+                .interpolationMethod(.monotone)
+                .foregroundStyle(LinearGradient(colors: [Theme.gold.opacity(0.36), Theme.gold.opacity(0.0)], startPoint: .top, endPoint: .bottom))
                 LineMark(
                     x: .value("Date", point.date),
-                    y: .value("Amount", point.marketValue * rate),
+                    y: .value("Value", point.marketValue * rate),
                     series: .value("Series", "Value")
                 )
-                .interpolationMethod(.catmullRom)
+                .interpolationMethod(.monotone)
                 .foregroundStyle(Theme.gold)
-                .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-            }
-            if let last = points.last {
-                PointMark(
-                    x: .value("Date", last.date),
-                    y: .value("Amount", last.marketValue * rate)
-                )
-                .foregroundStyle(Theme.gold)
-                .symbolSize(36)
+                .lineStyle(StrokeStyle(lineWidth: 2.6, lineCap: .round, lineJoin: .round))
             }
             ForEach(points) { point in
                 LineMark(
                     x: .value("Date", point.date),
-                    y: .value("Amount", point.costBasis * rate),
+                    y: .value("Value", point.costBasis * rate),
                     series: .value("Series", "Cost")
                 )
-                .interpolationMethod(.catmullRom)
-                .foregroundStyle(Color.white.opacity(0.38))
-                .lineStyle(StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [5, 4]))
+                .interpolationMethod(.stepEnd)
+                .foregroundStyle(Color.white.opacity(0.32))
+                .lineStyle(StrokeStyle(lineWidth: 1.3, lineCap: .round, dash: [4, 4]))
+            }
+            if let hover {
+                RuleMark(x: .value("Date", hover.date))
+                    .foregroundStyle(Color.white.opacity(0.28))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                PointMark(x: .value("Date", hover.date), y: .value("Value", hover.marketValue * rate))
+                    .foregroundStyle(Theme.gold)
+                    .symbolSize(90)
+                PointMark(x: .value("Date", hover.date), y: .value("Value", hover.marketValue * rate))
+                    .foregroundStyle(Color.white)
+                    .symbolSize(22)
+            } else if let last = points.last {
+                PointMark(x: .value("Date", last.date), y: .value("Value", last.marketValue * rate))
+                    .foregroundStyle(Theme.gold)
+                    .symbolSize(60)
             }
         }
         .chartLegend(.hidden)
-        .chartYScale(domain: .automatic(includesZero: false))
-        .chartPlotStyle { plot in
-            plot.padding(.top, 12)
-        }
+        .chartYScale(domain: baseline...(high + pad))
         .chartXAxis {
-            AxisMarks(values: .stride(by: .day, count: stride)) { _ in
-                AxisGridLine().foregroundStyle(Theme.line)
-                AxisValueLabel(format: .dateTime.month(.abbreviated).day())
+            AxisMarks(values: .automatic(desiredCount: range == .d7 ? 7 : 5)) { _ in
+                AxisGridLine().foregroundStyle(Theme.line.opacity(0.5))
+                AxisValueLabel(format: range == .all || range == .d365 ? .dateTime.month(.abbreviated).year(.twoDigits) : .dateTime.month(.abbreviated).day())
                     .foregroundStyle(Theme.faint)
             }
         }
         .chartYAxis {
-            AxisMarks(position: .leading) { _ in
+            AxisMarks(position: .trailing, values: .automatic(desiredCount: 4)) { _ in
                 AxisGridLine().foregroundStyle(Theme.line)
                 AxisValueLabel(format: .currency(code: CurrencyStore.shared.displayCode).precision(.fractionLength(0)))
                     .foregroundStyle(Theme.faint)
             }
         }
+        .chartOverlay { proxy in
+            ChartScrubber(proxy: proxy) { date in
+                guard let date else {
+                    hover = nil
+                    return
+                }
+                let nearest = points.min { abs($0.date.timeIntervalSince(date)) < abs($1.date.timeIntervalSince(date)) }
+                if nearest?.date != hover?.date {
+                    hover = nearest
+                    #if os(iOS)
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    #endif
+                }
+            }
+        }
+        .mask(alignment: .leading) {
+            GeometryReader { geometry in
+                Rectangle().frame(width: geometry.size.width * reveal)
+            }
+        }
+        .onAppear {
+            reveal = 0
+            withAnimation(.easeOut(duration: 1.0)) { reveal = 1 }
+        }
+    }
+}
+
+// MARK: - Holding tile
+
+private struct HoldingTile: View {
+    var lot: Lot
+    var quote: TCGPrice?
+    var action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let value = PortfolioMath.value(lot, quote: quote)
+        let gain = PortfolioMath.gainAmount(lot, quote: quote)
+        let ratio = PortfolioMath.gainRatio(lot, quote: quote)
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                ZStack(alignment: .topLeading) {
+                    CardThumb(urlString: lot.imageLarge.isEmpty ? lot.imageSmall : lot.imageLarge, width: 92, grade: lot.grade)
+                        .frame(maxWidth: .infinity)
+                        .shadow(color: .black.opacity(hovering ? 0.5 : 0.3), radius: hovering ? 14 : 6, y: hovering ? 8 : 3)
+                    if lot.quantity > 1 {
+                        CountBadge(count: lot.quantity)
+                            .padding(4)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(lot.name)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    Text(Money.usd(value))
+                        .figure(14, weight: .bold)
+                        .foregroundStyle(Theme.text)
+                    if let gain {
+                        Text("\(Money.signedUSD(gain))\(ratio.map { " · " + Money.signedPercent($0) } ?? "")")
+                            .figure(11, weight: .semibold)
+                            .foregroundStyle(Theme.tone(gain))
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(hovering ? Color.white.opacity(0.05) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .scaleEffect(hovering ? 1.03 : 1)
+        .offset(y: hovering ? -3 : 0)
+        .animation(Motion.snappy, value: hovering)
+        .onHover { hovering = $0 }
+    }
+}
+
+// Kept for any screen that still draws the simple value chart.
+struct ValueChart: View {
+    var points: [ChartDay]
+    var range: ChartRange
+    @State private var hover: ChartDay?
+
+    var body: some View {
+        PortfolioChart(points: points, range: range, hover: $hover)
     }
 }

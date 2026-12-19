@@ -141,12 +141,14 @@ struct IslandBar: View {
     }
 
     private func openMenu() {
+        SoundFX.shared.play(.whoosh)
         withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) {
             expanded = true
         }
     }
 
     private func choose(_ item: IslandItem) {
+        SoundFX.shared.play(.select)
         withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
             if item == .more {
                 session.rememberMoreOrigin()

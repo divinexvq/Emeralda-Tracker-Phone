@@ -19,8 +19,12 @@ struct RootView: View {
                 if let banner = session.banner {
                     BannerBar(banner: banner)
                         .padding(.bottom, 4)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .onTapGesture { withAnimation(Motion.snappy) { session.banner = nil } }
                 }
                 section
+                    .id(session.section)
+                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 10)), removal: .opacity))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 
@@ -29,6 +33,8 @@ struct RootView: View {
                 .zIndex(100)
                 .allowsHitTesting(true)
         }
+        .animation(Motion.smooth, value: session.section)
+        .animation(Motion.bouncy, value: session.banner)
         .environment(\.retractIsland, retractIsland)
         .preferredColorScheme(.dark)
         .sheet(item: $session.addRequest) { request in
@@ -156,7 +162,6 @@ struct RootView: View {
             .onAppear { tradeDetent = .medium }
         }
         .task { await CurrencyStore.shared.refresh() }
-        .task { await CardIdentifier.shared.maintain() }
         .onAppear {
             library.quoteFor = { lot in session.price(for: lot) }
             library.captureSnapshot()

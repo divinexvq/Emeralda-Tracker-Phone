@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 
 @MainActor
 @Observable
@@ -15,6 +16,12 @@ final class Session {
     var chartRange: ChartRange = .d90
 
     var query = ""
+    var searchOptions = SearchOptions.standard
+    var searchFacets = SearchFacets()
+    var searchCorrection: String?
+    var suggestions: [SearchSuggestion] = []
+    var recentSearches: [String] = UserDefaults.standard.stringArray(forKey: "PokemonTracker.recentSearches") ?? []
+    var focusSearchToken = 0
     var results: [RemoteCard] = []
     var totalCount = 0
     var page = 1
@@ -55,6 +62,16 @@ final class Session {
     private var bannerTask: Task<Void, Never>?
     private var marketSearch = MarketSearch.empty
     private var nextOffset = 0
+    private var suggestionTask: Task<Void, Never>?
+    private var resultCache: [String: CachedSearch] = [:]
+    private let firstPageSize = 60
+
+    private struct CachedSearch {
+        var date: Date
+        var plan: MarketSearch
+        var page: CardPage
+        var results: [RemoteCard]
+    }
 
     var canLoadMore: Bool {
         hasSearched && searchError == nil && totalCount > results.count && nextOffset < totalCount
@@ -66,7 +83,8 @@ final class Session {
         return results.first { $0.id == selectedCardID }
     }
 
-    func showBanner(_ text: String, error: Bool = false) {
+    func showBanner(_ text: String, error: Bool = false, sound: SoundFX.Effect? = nil) {
+        SoundFX.shared.play(sound ?? (error ? .error : .notify))
         banner = Banner(text: text, isError: error)
         bannerTask?.cancel()
         bannerTask = Task {
@@ -81,23 +99,18 @@ final class Session {
         query = text
         searchTask?.cancel()
         loadMoreTask?.cancel()
+        updateSuggestions(for: text)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else {
-            results = []
-            totalCount = 0
-            searchError = nil
-            searchSummary = ""
-            isSearching = false
-            isLoadingMore = false
-            searchProgress = nil
-            hasSearched = false
-            selectedCardID = nil
-            nextOffset = 0
-            marketSearch = .empty
+        guard trimmed.count >= 2 || searchOptions.setName != nil else {
+            clearResults()
+            return
+        }
+        if let cached = cachedSearch(trimmed) {
+            apply(cached)
             return
         }
         searchTask = Task {
-            try? await Task.sleep(for: .milliseconds(320))
+            try? await Task.sleep(for: .milliseconds(260))
             guard !Task.isCancelled else { return }
             await runSearch(trimmed)
         }
@@ -106,9 +119,191 @@ final class Session {
     func submitSearch() {
         searchTask?.cancel()
         loadMoreTask?.cancel()
+        suggestions = []
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count >= 2 else { return }
+        guard trimmed.count >= 2 || searchOptions.setName != nil else { return }
+        rememberSearch(trimmed)
         Task { await runSearch(trimmed) }
+    }
+
+    /// Runs a search right away, e.g. from a suggestion or a recent search.
+    func search(_ text: String) {
+        query = text
+        suggestions = []
+        searchTask?.cancel()
+        loadMoreTask?.cancel()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 || searchOptions.setName != nil else {
+            clearResults()
+            return
+        }
+        rememberSearch(trimmed)
+        if let cached = cachedSearch(trimmed) {
+            apply(cached)
+            return
+        }
+        Task { await runSearch(trimmed) }
+    }
+
+    /// Browse one set: clears the words and filters to that set.
+    func browseSet(_ name: String) {
+        searchOptions.setName = name
+        let words = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        searchOptions.sort = words.isEmpty ? .priceHigh : .best
+        search(query)
+    }
+
+    func setSearchOptions(_ change: (inout SearchOptions) -> Void) {
+        var next = searchOptions
+        change(&next)
+        guard next != searchOptions else { return }
+        searchOptions = next
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 || next.setName != nil else {
+            clearResults()
+            return
+        }
+        searchTask?.cancel()
+        loadMoreTask?.cancel()
+        if let cached = cachedSearch(trimmed) {
+            apply(cached)
+            return
+        }
+        Task { await runSearch(trimmed) }
+    }
+
+    func clearRecentSearches() {
+        recentSearches = []
+        UserDefaults.standard.removeObject(forKey: "PokemonTracker.recentSearches")
+    }
+
+    private func rememberSearch(_ text: String) {
+        guard text.count >= 2 else { return }
+        var list = recentSearches.filter { $0.caseInsensitiveCompare(text) != .orderedSame }
+        list.insert(text, at: 0)
+        recentSearches = Array(list.prefix(12))
+        UserDefaults.standard.set(recentSearches, forKey: "PokemonTracker.recentSearches")
+    }
+
+    private func clearResults() {
+        results = []
+        totalCount = 0
+        searchError = nil
+        searchSummary = ""
+        searchCorrection = nil
+        searchFacets = SearchFacets()
+        isSearching = false
+        isLoadingMore = false
+        searchProgress = nil
+        hasSearched = false
+        selectedCardID = nil
+        nextOffset = 0
+        marketSearch = .empty
+    }
+
+    private func cacheKey(_ text: String) -> String {
+        let options = searchOptions
+        return [text.lowercased(), options.language.rawValue, options.kind.rawValue, options.sort.rawValue, options.setName ?? ""].joined(separator: "|")
+    }
+
+    private func cachedSearch(_ text: String) -> CachedSearch? {
+        guard let hit = resultCache[cacheKey(text)], Date().timeIntervalSince(hit.date) < 300 else { return nil }
+        return hit
+    }
+
+    private func apply(_ cached: CachedSearch) {
+        searchGeneration += 1
+        marketSearch = cached.plan
+        results = cached.results
+        totalCount = cached.page.totalCount
+        nextOffset = max(cached.page.nextOffset, cached.results.count)
+        searchSummary = cached.page.summary
+        searchFacets = cached.page.facets
+        searchCorrection = cached.page.correction
+        searchError = nil
+        hasSearched = true
+        isSearching = false
+        searchProgress = nil
+        for card in cached.results { detailCache[card.id] = card }
+    }
+
+    private func storeCache(_ text: String) {
+        guard hasSearched, searchError == nil else { return }
+        var page = CardPage(data: [], page: 1, pageSize: results.count, count: results.count, totalCount: totalCount, summary: searchSummary, nextOffset: nextOffset)
+        page.facets = searchFacets
+        page.correction = searchCorrection
+        resultCache[cacheKey(text)] = CachedSearch(date: .now, plan: marketSearch, page: page, results: results)
+        if resultCache.count > 40 {
+            let oldest = resultCache.sorted { $0.value.date < $1.value.date }.prefix(10).map(\.key)
+            for key in oldest { resultCache[key] = nil }
+        }
+    }
+
+    // MARK: Suggestions
+
+    private func updateSuggestions(for text: String) {
+        suggestionTask?.cancel()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+        guard !trimmed.isEmpty else {
+            suggestions = []
+            return
+        }
+        var list: [SearchSuggestion] = []
+        // Pokémon names: prefix first, then close spellings.
+        let lastWord = lowered.split(separator: " ").last.map(String.init) ?? lowered
+        let head = lowered.split(separator: " ").dropLast().joined(separator: " ")
+        if lastWord.count >= 2 {
+            let names = PokemonNames.englishNames
+            var picked = names.filter { $0.lowercased().hasPrefix(lastWord) }
+                .sorted { $0.count < $1.count }
+            if picked.isEmpty && lastWord.count >= 4 {
+                picked = names
+                    .map { ($0, EditDistance.distance($0.lowercased(), lastWord, limit: 2)) }
+                    .filter { $0.1 <= (lastWord.count <= 5 ? 1 : 2) }
+                    .sorted { $0.1 < $1.1 }
+                    .map(\.0)
+            }
+            for name in picked.prefix(4) where name.lowercased() != lastWord {
+                let full = head.isEmpty ? name : "\(head) \(name)"
+                list.append(SearchSuggestion(kind: .pokemon, title: full, detail: "Pokémon"))
+            }
+        }
+        // Cards you already own.
+        let owned = ownedNames.filter { $0.lowercased().contains(lowered) }.prefix(3)
+        for name in owned {
+            list.append(SearchSuggestion(kind: .owned, title: name, detail: "In your collection"))
+        }
+        // Recent searches.
+        for recent in recentSearches where recent.lowercased().hasPrefix(lowered) && recent.lowercased() != lowered {
+            list.append(SearchSuggestion(kind: .recent, title: recent, detail: "Recent"))
+            if list.filter({ $0.kind == .recent }).count >= 2 { break }
+        }
+        suggestions = dedupe(list)
+        suggestionTask = Task {
+            let sets = await SetCatalog.shared.suggestions(for: trimmed)
+            guard !Task.isCancelled, query == text else { return }
+            let extra = sets.map { set -> SearchSuggestion in
+                var parts: [String] = []
+                if !set.abbreviation.isEmpty { parts.append(set.abbreviation) }
+                if set.japanese { parts.append("Japanese") }
+                if let date = set.releaseDate { parts.append(String(date.prefix(4))) }
+                return SearchSuggestion(kind: .set, title: set.name, detail: parts.joined(separator: " · "))
+            }
+            suggestions = dedupe(suggestions + extra)
+        }
+    }
+
+    var ownedNames: [String] = []
+
+    private func dedupe(_ list: [SearchSuggestion]) -> [SearchSuggestion] {
+        var seen = Set<String>()
+        return list.filter { seen.insert($0.kind.rawValue + $0.title.lowercased()).inserted }.prefix(9).map { $0 }
+    }
+
+    func selectCardIfNeeded(_ card: RemoteCard, selected: Bool) {
+        guard selected else { return }
+        detailCache[card.id] = card
     }
 
     func selectCard(_ card: RemoteCard) {
@@ -336,20 +531,44 @@ final class Session {
         var updated = 0
         var failed = 0
         var fetched: Set<String> = []
-        for id in ids {
-            if Task.isCancelled { break }
-            do {
-                let card = try await api.card(id: id)
+        // Four requests at a time; prices land in batches so the screen redraws about once a second,
+        // not once per card.
+        let api = self.api
+        var queue = ids
+        var pending: [String: RemoteCard] = [:]
+        var lastFlush = Date()
+        func flush() {
+            guard !pending.isEmpty else { return }
+            for (id, card) in pending {
                 detailCache[id] = card
                 conditionCache[id] = nil
-                fetched.insert(id)
-                updated += 1
-            } catch {
-                failed += 1
             }
+            pending.removeAll()
             refreshLabel = "Updating \(updated + failed) of \(ids.count)"
-            try? await Task.sleep(for: .milliseconds(120))
+            lastFlush = Date()
         }
+        await withTaskGroup(of: (String, RemoteCard?).self) { group in
+            var running = 0
+            while !queue.isEmpty || running > 0 {
+                while running < 4, !Task.isCancelled, let id = queue.popLast() {
+                    running += 1
+                    group.addTask {
+                        (id, try? await api.card(id: id))
+                    }
+                }
+                guard running > 0, let (id, card) = await group.next() else { break }
+                running -= 1
+                if let card {
+                    pending[id] = card
+                    fetched.insert(id)
+                    updated += 1
+                } else {
+                    failed += 1
+                }
+                if Date().timeIntervalSince(lastFlush) > 1.0 { flush() }
+            }
+        }
+        flush()
         for id in fetched where library.lots.contains(where: { $0.cardID == id && CardCondition.resolve($0.condition) != .nearMint }) {
             conditionCache[id] = nil
             await ensureConditions(cardID: id, language: listingLanguage(cardID: id))
@@ -357,7 +576,7 @@ final class Session {
         persistInventoryQuotes(library: library, cardIDs: fetched)
         library.captureSnapshot()
         if failed == 0 {
-            showBanner("Prices updated for \(updated) \(updated == 1 ? "card" : "cards").")
+            showBanner("Prices updated for \(updated) \(updated == 1 ? "card" : "cards").", sound: .refresh)
         } else if updated == 0 {
             showBanner("Prices could not be refreshed. Check the connection and try again.", error: true)
         } else {
@@ -375,7 +594,7 @@ final class Session {
             }
             persistInventoryQuotes(library: library, cardIDs: [id])
             library.captureSnapshot()
-            showBanner("Price updated for \(card.name).")
+            showBanner("Price updated for \(card.name).", sound: .refresh)
         } catch {
             showBanner(error.localizedDescription, error: true)
         }
@@ -449,7 +668,7 @@ final class Session {
                 }
             }
             do {
-                let (_, page) = try await api.search(query: query, plan: plan, from: offset)
+                let (_, page) = try await api.search(query: query, plan: plan, from: offset, limit: firstPageSize)
                 guard generation == searchGeneration else { return }
                 var existing = Set(results.map(\.id))
                 let fresh = page.data.filter { existing.insert($0.id).inserted }
@@ -459,6 +678,7 @@ final class Session {
                 for card in fresh {
                     detailCache[card.id] = card
                 }
+                storeCache(query.trimmingCharacters(in: .whitespacesAndNewlines))
             } catch is CancellationError {
                 return
             } catch {
@@ -475,40 +695,74 @@ final class Session {
         isSearching = true
         isLoadingMore = false
         searchError = nil
-        searchSummary = ""
-        searchProgress = "Searching TCGPlayer…"
-        selectedCardID = nil
-        results = []
-        totalCount = 0
-        nextOffset = 0
-        marketSearch = .empty
-        hasSearched = false
+        searchProgress = "Searching TCGplayer…"
         defer {
             if generation == searchGeneration {
                 isSearching = false
                 searchProgress = nil
             }
         }
+        // A pasted TCGplayer link opens that product directly.
+        if let productID = Self.productID(in: text) {
+            do {
+                let card = try await api.card(id: productID)
+                guard generation == searchGeneration else { return }
+                detailCache[card.id] = card
+                results = [card]
+                totalCount = 1
+                nextOffset = 1
+                searchSummary = "TCGplayer product \(productID)"
+                searchFacets = SearchFacets()
+                searchCorrection = nil
+                hasSearched = true
+                selectedCardID = card.id
+                SoundFX.shared.play(.pop)
+            } catch {
+                guard generation == searchGeneration else { return }
+                hasSearched = true
+                searchError = "That TCGplayer link could not be opened."
+            }
+            return
+        }
         do {
-            let (plan, page) = try await api.search(query: text)
+            let (plan, page) = try await api.search(query: text, from: 0, limit: firstPageSize, options: searchOptions)
             guard generation == searchGeneration else { return }
-            marketSearch = plan
-            nextOffset = page.nextOffset
-            results = page.data
-            totalCount = page.totalCount
-            searchSummary = page.summary
-            hasSearched = true
-            searchError = nil
+            withAnimation(Motion.smooth) {
+                marketSearch = plan
+                nextOffset = page.nextOffset
+                results = page.data
+                totalCount = page.totalCount
+                searchSummary = page.summary
+                searchFacets = page.facets
+                searchCorrection = page.correction
+                hasSearched = true
+                searchError = nil
+            }
+            if let selectedCardID, !page.data.contains(where: { $0.id == selectedCardID }) {
+                self.selectedCardID = nil
+            }
             for card in page.data {
                 detailCache[card.id] = card
             }
+            ImageCache.shared.prefetch(page.data.prefix(24).compactMap { URL(string: $0.images?.small ?? "") })
+            if !page.data.isEmpty { SoundFX.shared.play(.pop) }
+            storeCache(text)
         } catch is CancellationError {
             return
         } catch {
             guard generation == searchGeneration else { return }
             hasSearched = true
+            results = []
+            totalCount = 0
             searchError = (error as? LocalizedError)?.errorDescription
-                ?? "Could not reach TCGPlayer."
+                ?? "Could not reach TCGplayer."
         }
+    }
+
+    static func productID(in text: String) -> String? {
+        let lowered = text.lowercased()
+        guard let range = lowered.range(of: "tcgplayer.com/product/") else { return nil }
+        let digits = lowered[range.upperBound...].prefix { $0.isNumber }
+        return digits.isEmpty ? nil : String(digits)
     }
 }

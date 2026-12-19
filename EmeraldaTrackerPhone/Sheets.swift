@@ -25,6 +25,8 @@ struct AddLotSheet: View {
         self.initialCollectionID = initialCollectionID
         _variant = State(initialValue: request.variant)
         _collectionID = State(initialValue: initialCollectionID)
+        _condition = State(initialValue: request.condition)
+        _grade = State(initialValue: request.grade)
         let quote = request.card.priceMap[request.variant]
         _unitCost = State(initialValue: quote?.best ?? 0)
     }
@@ -234,7 +236,7 @@ struct AddLotSheet: View {
             grade: grade,
             market: grade == .raw ? playedMarket : marketInput
         ) {
-            session.showBanner(message)
+            session.showBanner(message, sound: .coin)
             dismiss()
         }
     }
@@ -323,7 +325,7 @@ struct SellSheet: View {
                             if library.lots.contains(where: { $0.id == lot.id }) == false {
                                 session.selectedLotID = nil
                             }
-                            session.showBanner(message)
+                            session.showBanner(message, sound: .sale)
                             dismiss()
                         }
                     }
@@ -383,7 +385,7 @@ struct RemoveSheet: View {
                             if !library.lots.contains(where: { $0.id == lot.id }) {
                                 session.selectedLotID = nil
                             }
-                            session.showBanner(message)
+                            session.showBanner(message, sound: .whoosh)
                             dismiss()
                         }
                     }
@@ -441,14 +443,11 @@ struct SettingsView: View {
 
             Divider().overlay(Theme.line)
 
-            Text("Photo ID")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.faint)
-            if !CardIdentifier.isConfigured() {
-                Text("Identifier key missing.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.muted)
-            }
+            PhotoIDSettingsSection()
+
+            Divider().overlay(Theme.line)
+
+            SoundSettingsSection()
 
             Divider().overlay(Theme.line)
 
@@ -470,7 +469,6 @@ struct SettingsView: View {
                 Button("Use this iPhone’s copy") {
                     TrackerStore.clearPickedLocation()
                     library.reloadFromStore()
-                    CardMemory.shared.reload()
                     session.showBanner("Using the library on this iPhone.")
                 }
                 .buttonStyle(QuietButtonStyle())
@@ -604,7 +602,6 @@ private func applyPickedLibrary(_ url: URL, library: Library, session: Session) 
     do {
         _ = try TrackerStore.adoptPickedURL(url)
         library.reloadFromStore()
-        CardMemory.shared.reload()
         if library.lots.isEmpty, !FileManager.default.fileExists(atPath: library.fileURL.path) {
             session.showBanner("Linked iCloud Drive → PokemonTracker. If cards are still downloading, wait a moment and reopen the app.")
         } else {
@@ -624,4 +621,119 @@ private func shareLibrary(_ path: String) {
         .first { $0.isKeyWindow }?
         .rootViewController?
         .present(av, animated: true)
+}
+
+private struct SoundSettingsSection: View {
+    @State private var sound = SoundFX.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Sounds")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.faint)
+            Toggle("Play interface sounds", isOn: Binding(
+                get: { sound.enabled },
+                set: { sound.setEnabled($0) }
+            ))
+            .toggleStyle(.switch)
+            .tint(Theme.gold)
+            HStack(spacing: 10) {
+                Image(systemName: "speaker.fill")
+                    .foregroundStyle(Theme.faint)
+                Slider(value: Binding(
+                    get: { sound.volume },
+                    set: { sound.setVolume($0) }
+                ), in: 0...1, onEditingChanged: { editing in
+                    if !editing { sound.preview(.coin) }
+                })
+                .tint(Theme.gold)
+                Image(systemName: "speaker.wave.3.fill")
+                    .foregroundStyle(Theme.faint)
+            }
+            .disabled(!sound.enabled)
+            WrapLayout(spacing: 6) {
+                ForEach([SoundFX.Effect.select, .coin, .sale, .success, .refresh, .error], id: \.self) { effect in
+                    Button(effect.rawValue.capitalized) { sound.preview(effect) }
+                        .buttonStyle(QuietButtonStyle())
+                        .controlSize(.small)
+                }
+            }
+            .disabled(!sound.enabled)
+            Text("Short, quiet sounds for adding cards, sales, refreshes and navigation. ⇧⌘M turns them on or off.")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct PhotoIDSettingsSection: View {
+    @State private var key = ""
+    @State private var hasKey = ClaudeCardID.shared.hasKey
+    @State private var model = ClaudeCardID.shared.model
+    @State private var status: String?
+    @State private var testing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Photo ID")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.faint)
+            HStack(spacing: 8) {
+                SecureField(hasKey ? "Key saved — paste a new one to replace it" : "Claude API key (sk-ant-…)", text: $key)
+                    .textFieldStyle(.roundedBorder)
+                Button("Save") {
+                    ClaudeCardID.shared.saveKey(key)
+                    key = ""
+                    hasKey = ClaudeCardID.shared.hasKey
+                    status = hasKey ? "Saved to your Keychain." : nil
+                    NotificationCenter.default.post(name: .claudeKeyChanged, object: nil)
+                    SoundFX.shared.play(.success)
+                }
+                .buttonStyle(GoldButtonStyle(enabled: !key.trimmingCharacters(in: .whitespaces).isEmpty))
+                .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            Picker("Model", selection: Binding(
+                get: { model },
+                set: { model = $0; ClaudeCardID.shared.model = $0 }
+            )) {
+                ForEach(ClaudeModel.allCases) { choice in
+                    Text(choice.title).tag(choice)
+                }
+            }
+            HStack(spacing: 8) {
+                Button(testing ? "Testing…" : "Test key") {
+                    testing = true
+                    Task {
+                        let problem = await ClaudeCardID.shared.testKey()
+                        status = problem ?? "The key works."
+                        SoundFX.shared.play(problem == nil ? .success : .error)
+                        testing = false
+                    }
+                }
+                .buttonStyle(QuietButtonStyle())
+                .disabled(!hasKey || testing)
+                if hasKey {
+                    Button("Remove key") {
+                        ClaudeCardID.shared.saveKey("")
+                        hasKey = false
+                        status = "Key removed."
+                        NotificationCenter.default.post(name: .claudeKeyChanged, object: nil)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.faint)
+                }
+                if let status {
+                    Text(status)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            Text("Each photo is sent to Claude with the card identifier skill and billed to this key by Anthropic, usually a cent or two per photo with Sonnet. Get a key at console.anthropic.com. It’s kept in your Mac’s Keychain.")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 }

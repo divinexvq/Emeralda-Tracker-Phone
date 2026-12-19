@@ -75,6 +75,7 @@ struct TradeColumn: View {
             guard let market = offerBasis(offer) else { return sum }
             return sum + market * Double(offer.quantity)
         }
+        ScrollView {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Take trade")
@@ -112,8 +113,7 @@ struct TradeColumn: View {
             }
             .font(.system(size: 12))
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 10) {
                     Text("From your collection")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Theme.faint)
@@ -140,7 +140,6 @@ struct TradeColumn: View {
                     ForEach(session.tradeLines) { line in
                         lineRow(line, percent: percent)
                     }
-                }
             }
 
             if session.tradeLines.contains(where: { basis($0) == nil }) || session.tradeOffers.contains(where: { offerBasis($0) == nil }) {
@@ -165,6 +164,12 @@ struct TradeColumn: View {
                     .foregroundStyle(Theme.gold)
             }
 
+            }
+            .padding(16)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                Rectangle().fill(Theme.line).frame(height: 1)
             HStack {
                 Button("Cancel") { session.closeTrade() }
                     .buttonStyle(QuietButtonStyle())
@@ -173,8 +178,10 @@ struct TradeColumn: View {
                     .buttonStyle(GoldButtonStyle(enabled: ready))
                     .disabled(!ready)
             }
+            .padding(16)
+            }
+            .background(Theme.sidebar)
         }
-        .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Theme.sidebar)
         .onAppear {
@@ -411,6 +418,6 @@ struct TradeColumn: View {
               let message = library.addTrade(lines: lines, outgoing: outgoing, collectionID: destination, acquiredAt: acquiredAt, percent: percent) else { return }
         session.closeTrade()
         session.section = .inventory
-        session.showBanner(message)
+        session.showBanner(message, sound: .success)
     }
 }

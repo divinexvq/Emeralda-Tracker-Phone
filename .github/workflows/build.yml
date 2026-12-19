@@ -1,0 +1,29 @@
+name: Build iPhone app
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: xcodebuild -version
+
+      - name: Build for iPhone simulator
+        shell: bash
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project EmeraldaTrackerPhone.xcodeproj \
+            -scheme EmeraldaTrackerPhone \
+            -destination 'generic/platform=iOS Simulator' \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            build 2>&1 | tee build.log | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log

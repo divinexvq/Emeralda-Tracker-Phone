@@ -287,6 +287,7 @@ struct RemoteSet: Codable, Hashable, Sendable {
     var releaseDate: String?
     var printedTotal: Int?
     var images: RemoteSetImages?
+    var code: String? = nil
 }
 
 struct RemoteTCGPlayer: Codable, Hashable, Sendable {
@@ -343,7 +344,7 @@ struct RemoteCard: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
-struct CardPage: Decodable, Sendable {
+struct CardPage: Sendable {
     var data: [RemoteCard]
     var page: Int
     var pageSize: Int
@@ -351,6 +352,9 @@ struct CardPage: Decodable, Sendable {
     var totalCount: Int
     var summary: String = ""
     var nextOffset: Int = 0
+    var facets = SearchFacets()
+    var didYouMean: String? = nil
+    var correction: String? = nil
 }
 
 struct CardEnvelope: Decodable, Sendable {
@@ -411,15 +415,29 @@ enum InventorySort: String, CaseIterable, Identifiable {
 }
 
 enum ChartRange: String, CaseIterable, Identifiable {
-    case d7, d30, d90
+    case d7, d30, d90, d180, d365, all
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .d7: "7d"
-        case .d30: "30d"
-        case .d90: "90d"
+        case .d7: "7D"
+        case .d30: "1M"
+        case .d90: "3M"
+        case .d180: "6M"
+        case .d365: "1Y"
+        case .all: "All"
+        }
+    }
+
+    var longTitle: String {
+        switch self {
+        case .d7: "past week"
+        case .d30: "past month"
+        case .d90: "past 3 months"
+        case .d180: "past 6 months"
+        case .d365: "past year"
+        case .all: "all time"
         }
     }
 
@@ -428,6 +446,9 @@ enum ChartRange: String, CaseIterable, Identifiable {
         case .d7: 7
         case .d30: 30
         case .d90: 90
+        case .d180: 182
+        case .d365: 365
+        case .all: 3650
         }
     }
 }
@@ -436,6 +457,9 @@ struct AddRequest: Identifiable {
     let id = UUID()
     let card: RemoteCard
     let variant: String
+    /// Filled in by Photo ID from what Claude saw.
+    var condition: CardCondition = .nearMint
+    var grade: SlabGrade = .raw
 }
 
 struct SellRequest: Identifiable {

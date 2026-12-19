@@ -55,28 +55,44 @@ private struct LotInspector: View {
                 HStack {
                     Spacer()
                     Button {
-                        session.selectedLotID = nil
+                        withAnimation(Motion.smooth) { session.selectedLotID = nil }
                     } label: {
-                        Image(systemName: "xmark")
-                            .foregroundStyle(Theme.muted)
+                        CloseGlyph()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TapButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 }
-                HStack {
-                    Spacer()
-                    CardThumb(
-                        urlString: lot.imageLarge.isEmpty ? lot.imageSmall : lot.imageLarge,
-                        width: 180,
-                        grade: lot.grade
+                InspectorArt(
+                    urlString: lot.imageLarge.isEmpty ? lot.imageSmall : lot.imageLarge,
+                    grade: lot.grade
+                )
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(lot.name)
+                        .font(.system(size: 22, weight: .bold, design: .rounded))
+                        .foregroundStyle(Theme.text)
+                    Text("\(lot.setName) · \(lot.numberLabel) · \(lot.rarity.isEmpty ? VariantName.display(lot.variant) : lot.rarity)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.muted)
+                    HStack(spacing: 8) {
+                        RollingMoney(value: PortfolioMath.value(lot, quote: quote), size: 20, weight: .bold)
+                        if let gain = PortfolioMath.gainAmount(lot, quote: quote) {
+                            ChangeBadge(amount: gain, ratio: PortfolioMath.gainRatio(lot, quote: quote), compact: true)
+                        }
+                        Spacer()
+                        if lot.quantity > 1 { CountBadge(count: lot.quantity) }
+                    }
+                    .padding(.top, 2)
+                }
+
+                if Int(lot.cardID) != nil {
+                    PriceHistoryPanel(
+                        cardID: lot.cardID,
+                        variantKey: lot.variant,
+                        condition: CardCondition.resolve(lot.condition),
+                        japanese: nil,
+                        currentPrice: SlabGrade.resolve(lot.grade) == .raw && lot.priceOverride == nil ? market : nil
                     )
-                    Spacer()
                 }
-                Text(lot.name)
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                Text("\(lot.setName) · \(lot.numberLabel) · \(lot.rarity.isEmpty ? VariantName.display(lot.variant) : lot.rarity)")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.muted)
 
                 Picker("Collection", selection: Binding(
                     get: { lot.collectionID },
@@ -220,7 +236,7 @@ private struct LotInspector: View {
                     CurrencyAmountField(title: "Price paid each", usd: $addCost)
                     Button("Add copies") {
                         if let message = library.addCopies(id: lot.id, quantity: addQuantity, unitCost: addCost) {
-                            session.showBanner(message)
+                            session.showBanner(message, sound: .coin)
                             showAddCopies = false
                         }
                     }
@@ -418,31 +434,50 @@ private struct CardInspector: View {
                 HStack {
                     Spacer()
                     Button {
-                        session.selectedCardID = nil
+                        withAnimation(Motion.smooth) { session.selectedCardID = nil }
                     } label: {
-                        Image(systemName: "xmark")
-                            .foregroundStyle(Theme.muted)
+                        CloseGlyph()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TapButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 }
-                HStack {
-                    Spacer()
-                    CardThumb(urlString: card.images?.large ?? card.images?.small, width: 180)
-                    Spacer()
-                }
+                InspectorArt(urlString: card.images?.large ?? card.images?.small, grade: nil)
                 Text(card.name)
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
                     .foregroundStyle(Theme.text)
                 Text(card.subtitle)
                     .font(.system(size: 12))
                     .foregroundStyle(Theme.muted)
+                if Int(card.id) != nil {
+                    PriceHistoryPanel(
+                        cardID: card.id,
+                        variantKey: variant,
+                        condition: .nearMint,
+                        japanese: card.set.series == "Japan",
+                        currentPrice: variant.flatMap { card.priceMap[$0]?.market ?? card.priceMap[$0]?.best }
+                    )
+                }
                 if copies > 0 {
                     Text("\(copies) already in inventory across \(owned.count) \(owned.count == 1 ? "lot" : "lots"). Adding makes a new lot.")
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.gold)
                 }
-                Button("Add to collection") { session.beginAdd(card) }
+                HStack(spacing: 8) {
+                    Button {
+                        session.beginAdd(card)
+                    } label: {
+                        Label("Add to collection", systemImage: "plus")
+                            .frame(maxWidth: .infinity)
+                    }
                     .buttonStyle(GoldButtonStyle())
+                    Button {
+                        SoundFX.shared.play(.coin)
+                        session.addToBundle(card)
+                    } label: {
+                        Label("Bundle", systemImage: "square.stack.3d.up")
+                    }
+                    .buttonStyle(QuietButtonStyle())
+                }
 
                 if card.priceMap.isEmpty {
                     Text("No TCGPlayer price is published for this card yet. You can still add it and type what you paid.")
@@ -510,16 +545,13 @@ private struct SaleInspector: View {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
                     Spacer()
-                    Button { session.selectedSaleID = nil } label: {
-                        Image(systemName: "xmark").foregroundStyle(Theme.muted)
+                    Button { withAnimation(Motion.smooth) { session.selectedSaleID = nil } } label: {
+                        CloseGlyph()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TapButtonStyle())
+                    .keyboardShortcut(.cancelAction)
                 }
-                HStack {
-                    Spacer()
-                    CardThumb(urlString: sale.imageSmall, width: 160, grade: sale.grade)
-                    Spacer()
-                }
+                InspectorArt(urlString: sale.imageSmall, grade: sale.grade)
                 Text(sale.name)
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(Theme.text)
@@ -565,7 +597,7 @@ private struct SaleInspector: View {
             Button("Return to inventory", role: .destructive) {
                 if let message = library.undoSale(id: sale.id) {
                     session.selectedSaleID = nil
-                    session.showBanner(message)
+                    session.showBanner(message, sound: .whoosh)
                 }
             }
             Button("Cancel", role: .cancel) {}
@@ -835,8 +867,8 @@ private struct SoldCompRow: View {
                         .multilineTextAlignment(.leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                soldColumn("Date Sold", dateText, width: 118)
-                soldColumn("Type", sale.saleType, width: 92)
+                soldColumn("Date Sold", dateText, width: 100)
+                soldColumn("Type", sale.saleType, width: 80)
                 soldColumn("Price", sale.price > 0 ? Money.usd(sale.price) : "—", width: 78, trailing: true)
             }
             .padding(.vertical, 12)
@@ -874,3 +906,47 @@ private struct SoldCompRow: View {
     }
 }
 
+
+/// Big card art in the inspector that tilts with the pointer.
+private struct InspectorArt: View {
+    var urlString: String?
+    var grade: String?
+
+    var body: some View {
+        let slabbed = SlabGrade.resolve(grade) != .raw
+        let cardWidth: CGFloat = slabbed ? 150 : 210
+        let size: CGSize = slabbed
+            ? CGSize(width: cardWidth / SlabArt.windowW, height: cardWidth / SlabArt.windowW * SlabArt.imageAspect)
+            : CGSize(width: cardWidth, height: cardWidth * 1.396)
+        HStack {
+            Spacer()
+            HoloCard(maxTilt: 12) {
+                if slabbed {
+                    CardThumb(urlString: urlString, width: cardWidth, grade: grade)
+                } else {
+                    RemoteImage(url: URL(string: urlString ?? "")) {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Theme.surface2)
+                            .shimmer()
+                    }
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            Spacer()
+        }
+        .padding(.vertical, 8)
+        .background(
+            RadialGradient(colors: [Theme.gold.opacity(0.16), .clear], center: .center, startRadius: 10, endRadius: 220)
+        )
+    }
+}
+
+private struct CloseGlyph: View {
+    var body: some View {
+        Image(systemName: "xmark")
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(Theme.muted)
+            .frame(width: 26, height: 26)
+            .background(Color.white.opacity(0.06), in: Circle())
+    }
+}

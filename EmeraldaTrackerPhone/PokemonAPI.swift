@@ -27,64 +27,99 @@ struct PokemonAPI: Sendable {
 
     private let pageSize = 50
 
-    func search(query: String, plan existing: MarketSearch? = nil, from: Int = 0, limit: Int = 100) async throws -> (MarketSearch, CardPage) {
+    func search(
+        query: String,
+        plan existing: MarketSearch? = nil,
+        from: Int = 0,
+        limit: Int = 100,
+        options: SearchOptions = .standard
+    ) async throws -> (MarketSearch, CardPage) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let plan: MarketSearch
         if let existing {
-            plan = existing
-        } else {
-            guard !trimmed.isEmpty else {
-                return (MarketSearch.empty, CardPage(data: [], page: 1, pageSize: 0, count: 0, totalCount: 0))
-            }
-            plan = try await resolve(trimmed)
+            let page = try await fetchBatch(plan: existing, from: from, limit: max(1, limit))
+            return (existing, page)
         }
-        let page = try await fetchBatch(plan: plan, from: from, limit: max(1, limit))
+        guard !trimmed.isEmpty || options.setName != nil else {
+            return (MarketSearch.empty, CardPage(data: [], page: 1, pageSize: 0, count: 0, totalCount: 0))
+        }
+        var plan = await resolve(trimmed, options: options)
+        var page = try await fetchBatch(plan: plan, from: from, limit: max(1, limit))
+
+        // Set or rarity words that were really part of a card name: search the plain words instead.
+        if page.totalCount == 0, plan.hasInferredFilters {
+            plan = plan.relaxed(original: trimmed)
+            page = try await fetchBatch(plan: plan, from: from, limit: max(1, limit))
+        }
+        // A typo TCGplayer could not match: use its "did you mean".
+        if let suggestion = page.didYouMean?.trimmingCharacters(in: .whitespacesAndNewlines), !suggestion.isEmpty,
+           suggestion.lowercased() != plan.apiQuery.lowercased() {
+            if page.totalCount == 0 {
+                plan = plan.corrected(to: suggestion)
+                page = try await fetchBatch(plan: plan, from: from, limit: max(1, limit))
+            } else if !plan.nameTokens.isEmpty,
+                      !page.data.prefix(12).contains(where: { card in
+                          let name = card.name.lowercased()
+                          return plan.nameTokens.allSatisfy { name.contains($0) }
+                      }) {
+                // TCGplayer's fuzzy match already found the right cards; rank them by the corrected words.
+                plan = plan.corrected(to: suggestion, refetch: false)
+                page.data = rank(preferred: page.data, crawled: [], context: plan.context)
+            }
+            page.correction = plan.correction
+        }
+        page.correction = plan.correction
         return (plan, page)
     }
 
-    private func resolve(_ trimmed: String) async throws -> MarketSearch {
+    private func resolve(_ trimmed: String, options: SearchOptions) async -> MarketSearch {
         let parsed = ParsedSearch.parse(trimmed)
-        var sets: [SetChoice] = []
+        var options = options
         var nameTokens = parsed.nameTokens
-        var apiQuery = parsed.probeQuery
-        var rarities = parsed.rarities
+        var tokens = parsed.allTokens
 
-        if parsed.needsSetLookup {
-            let probe = try await fetchSearchPage(query: parsed.probeQuery, from: 0, sort: .relevance, sets: [], rarities: [], size: 1)
-            sets = matchSets(probe.sets, query: parsed.textForSets)
-            if !sets.isEmpty {
-                let removed = tokensToRemove(sets: sets, query: parsed.textForSets)
-                nameTokens = parsed.nameTokens.filter { !removed.contains($0) }
-                apiQuery = composeQuery(nameTokens, number: parsed.numberText)
+        // Words that pick a language or product type rather than a card.
+        if tokens.contains(where: SearchLexicon.japaneseWords.contains) {
+            if options.language == .all { options.language = .japanese }
+            tokens.removeAll(where: SearchLexicon.japaneseWords.contains)
+            nameTokens.removeAll(where: SearchLexicon.japaneseWords.contains)
+        }
+        if tokens.contains(where: SearchLexicon.englishWords.contains) {
+            if options.language == .all { options.language = .english }
+            tokens.removeAll(where: SearchLexicon.englishWords.contains)
+            nameTokens.removeAll(where: SearchLexicon.englishWords.contains)
+        }
+        if tokens.contains(where: SearchLexicon.sealedWords.contains) {
+            if options.kind == .all { options.kind = .sealed }
+            tokens.removeAll(where: SearchLexicon.sealedWords.contains)
+            nameTokens.removeAll(where: SearchLexicon.sealedWords.contains)
+        }
+
+        var sets: [String] = []
+        var inferredSets = false
+        if let chosen = options.setName {
+            sets = [chosen]
+        } else if !tokens.isEmpty, let index = await SetCatalog.shared.matcher() {
+            let match = index.match(tokens: tokens, raw: trimmed, language: options.language, pokemon: PokemonNames.englishTokens)
+            if !match.sets.isEmpty {
+                sets = match.sets.map(\.name)
+                inferredSets = true
+                nameTokens = nameTokens.filter { !match.consumed.contains($0) }
+                tokens = tokens.filter { !match.consumed.contains($0) }
             }
         }
 
-        if !sets.isEmpty || !rarities.isEmpty {
-            let check = try await fetchSearchPage(
-                query: apiQuery,
-                from: 0,
-                sort: .relevance,
-                sets: sets.map(\.name),
-                rarities: rarities,
-                size: 1
-            )
-            if check.total == 0 {
-                sets = []
-                rarities = []
-                nameTokens = parsed.nameTokens
-                apiQuery = trimmed
-            }
-        }
-
-        let context = RankContext(nameTokens: nameTokens, number: parsed.number, rarities: rarities, sets: sets.map(\.name))
+        let apiQuery = composeQuery(tokens.filter { !QueryLexicon.stopwords.contains($0) || nameTokens.contains($0) }, number: parsed.numberText)
+        let context = RankContext(nameTokens: nameTokens, number: parsed.number, rarities: parsed.rarities, sets: sets)
         return MarketSearch(
             apiQuery: apiQuery,
-            sets: sets.map(\.name),
-            rarities: rarities,
+            sets: sets,
+            rarities: parsed.rarities,
             nameTokens: nameTokens,
             number: parsed.number,
             numberText: parsed.numberText,
-            summary: context.summary(numberText: parsed.numberText)
+            summary: context.summary(numberText: parsed.numberText),
+            options: options,
+            inferredSets: inferredSets
         )
     }
 
@@ -92,17 +127,26 @@ struct PokemonAPI: Sendable {
         var collected: [RemoteCard] = []
         var offset = max(0, from)
         var total = 0
+        var facets = SearchFacets()
+        var didYouMean: String?
         let end = offset + limit
+        var first = true
         while offset < end {
             let size = min(pageSize, end - offset)
             let page = try await fetchSearchPage(
                 query: plan.apiQuery,
                 from: offset,
-                sort: .relevance,
+                sort: plan.options.sort.body,
                 sets: plan.sets,
                 rarities: plan.rarities,
+                options: plan.options,
                 size: size
             )
+            if first {
+                facets = page.facets
+                didYouMean = page.didYouMean
+                first = false
+            }
             total = page.total
             collected.append(contentsOf: page.cards)
             if page.cards.isEmpty || offset + page.cards.count >= total {
@@ -111,9 +155,10 @@ struct PokemonAPI: Sendable {
             }
             offset += page.cards.count
         }
-        let context = RankContext(nameTokens: plan.nameTokens, number: plan.number, rarities: plan.rarities, sets: plan.sets)
-        let ordered = rank(preferred: collected, crawled: [], context: context)
-        return CardPage(
+        let ordered = plan.options.sort == .best
+            ? rank(preferred: collected, crawled: [], context: plan.context)
+            : dedupe(collected)
+        var result = CardPage(
             data: ordered,
             page: 1,
             pageSize: ordered.count,
@@ -122,6 +167,9 @@ struct PokemonAPI: Sendable {
             summary: plan.summary,
             nextOffset: min(offset, total)
         )
+        result.facets = facets
+        result.didYouMean = didYouMean
+        return result
     }
 
     private func rank(preferred: [RemoteCard], crawled: [RemoteCard], context: RankContext) -> [RemoteCard] {
@@ -148,62 +196,6 @@ struct PokemonAPI: Sendable {
             parts.append(number)
         }
         return parts.joined(separator: " ")
-    }
-
-    private func matchSets(_ sets: [SetChoice], query: String) -> [SetChoice] {
-        let queryNorm = normalize(query)
-        guard !queryNorm.isEmpty else { return [] }
-        let full = sets.filter { queryNorm.contains(normalize($0.name)) && tokenize($0.name).contains(where: isMeaningful) }
-        if !full.isEmpty {
-            return dedupeSets(full)
-        }
-        let partial: [(SetChoice, [String])] = sets.compactMap { set in
-            let phrase = longestPhrase(tokenize(set.name), in: queryNorm)
-            guard !phrase.isEmpty else { return nil }
-            return (set, phrase)
-        }
-        guard let bestCount = partial.map({ $0.1.count }).max(), bestCount > 0 else { return [] }
-        let winners = partial.filter { $0.1.count == bestCount }
-        let phrase = winners[0].1
-        let queryTokens = queryNorm.split(separator: " ")
-        let numeric = phrase.contains { $0.contains(where: \.isNumber) }
-        guard bestCount >= 2 || numeric || queryTokens.count > bestCount else { return [] }
-        return dedupeSets(winners.map(\.0).sorted { $0.count > $1.count }.prefix(12).map { $0 })
-    }
-
-    private func tokensToRemove(sets: [SetChoice], query: String) -> Set<String> {
-        let queryNorm = normalize(query)
-        var removed = Set<String>()
-        for set in sets {
-            let tokens = tokenize(set.name)
-            let setNorm = tokens.joined(separator: " ")
-            let phrase = queryNorm.contains(setNorm) ? tokens : longestPhrase(tokens, in: queryNorm)
-            for token in phrase {
-                removed.insert(token)
-            }
-        }
-        return removed
-    }
-
-    private func longestPhrase(_ tokens: [String], in query: String) -> [String] {
-        var best: [String] = []
-        guard !tokens.isEmpty else { return best }
-        for start in tokens.indices {
-            for end in (start + 1)...tokens.count {
-                let slice = Array(tokens[start..<end])
-                guard slice.contains(where: isMeaningful) else { continue }
-                let phrase = slice.joined(separator: " ")
-                if query.contains(phrase), slice.count > best.count {
-                    best = slice
-                }
-            }
-        }
-        return best
-    }
-
-    private func dedupeSets(_ sets: [SetChoice]) -> [SetChoice] {
-        var seen = Set<String>()
-        return sets.filter { seen.insert($0.name.lowercased()).inserted }
     }
 
     private func normalize(_ text: String) -> String {
@@ -233,6 +225,7 @@ struct PokemonAPI: Sendable {
         sort: TCGSearchBody.Sort,
         sets: [String],
         rarities: [String],
+        options: SearchOptions = .standard,
         size: Int? = nil
     ) async throws -> SearchPage {
         var components = URLComponents(string: "https://mp-search-api.tcgplayer.com/v1/search/request")!
@@ -241,16 +234,31 @@ struct PokemonAPI: Sendable {
             URLQueryItem(name: "isList", value: "false")
         ]
         guard let url = components.url else { throw APIError.badResponse(-1) }
-        let body = TCGSearchBody(from: from, size: size ?? pageSize, sort: sort, sets: sets, rarities: rarities)
+        let body = TCGSearchBody(
+            from: from,
+            size: size ?? pageSize,
+            sort: sort,
+            sets: sets,
+            rarities: rarities,
+            lines: options.language.productLines,
+            types: options.kind.productTypes
+        )
         let payload = try JSONEncoder().encode(body)
         let envelope = try await fetch(url, method: "POST", body: payload, as: TCGSearchEnvelope.self)
         let bucket = envelope.results.first
         let products = bucket?.results ?? []
-        let setsFound = (bucket?.aggregations?.setName ?? []).compactMap { bucket -> SetChoice? in
-            guard let name = bucket.value, !name.isEmpty else { return nil }
-            return SetChoice(name: name, count: Int(bucket.count ?? 0))
-        }
-        return SearchPage(cards: products.map { $0.asCard() }, total: bucket?.totalResults ?? products.count, sets: setsFound)
+        let aggregations = bucket?.aggregations
+        let facets = SearchFacets(
+            sets: (aggregations?.setName ?? []).compactMap(\.facet),
+            types: (aggregations?.productTypeName ?? []).compactMap(\.facet),
+            lines: (aggregations?.productLineName ?? []).compactMap(\.facet)
+        )
+        return SearchPage(
+            cards: products.map { $0.asCard() },
+            total: bucket?.totalResults ?? products.count,
+            facets: facets,
+            didYouMean: bucket?.didYouMean?.suggestion
+        )
     }
 
     private func fetch<T: Decodable>(_ url: URL, method: String, body: Data?, as type: T.Type) async throws -> T {
@@ -297,7 +305,7 @@ struct PokemonAPI: Sendable {
     }
 }
 
-private struct TCGSearchBody: Encodable {
+struct TCGSearchBody: Encodable {
     var algorithm = "sales_synonym_v2"
     var from: Int
     var size: Int
@@ -306,11 +314,12 @@ private struct TCGSearchBody: Encodable {
     var settings = Settings()
     var sort: Sort
 
-    init(from: Int, size: Int, sort: Sort, sets: [String], rarities: [String]) {
+    init(from: Int, size: Int, sort: Sort, sets: [String], rarities: [String], lines: [String], types: [String]) {
         self.from = from
         self.size = size
         self.sort = sort
-        var term = ["productLineName": ["pokemon", "pokemon-japan"]]
+        var term = ["productLineName": lines]
+        if !types.isEmpty { term["productTypeName"] = types }
         if !sets.isEmpty { term["setName"] = sets }
         if !rarities.isEmpty { term["rarityName"] = rarities }
         filters = Filters(term: term)
@@ -338,6 +347,10 @@ private struct TCGSearchBody: Encodable {
 
         static let relevance = Sort(field: nil, order: nil)
         static let name = Sort(field: "product-name", order: "asc")
+        static let priceHigh = Sort(field: "market-price", order: "desc")
+        static let priceLow = Sort(field: "market-price", order: "asc")
+        static let newest = Sort(field: "release-date", order: "desc")
+        static let oldest = Sort(field: "release-date", order: "asc")
 
         func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
@@ -359,10 +372,28 @@ private struct TCGSearchBucket: Decodable {
     var results: [TCGProduct]?
     var totalResults: Int?
     var aggregations: TCGAggregations?
+    var didYouMean: TCGDidYouMean?
+
+    enum CodingKeys: String, CodingKey { case results, totalResults, aggregations, didYouMean }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        results = try container.decodeIfPresent([TCGProduct].self, forKey: .results)
+        totalResults = try? container.decodeIfPresent(Int.self, forKey: .totalResults)
+        aggregations = try? container.decodeIfPresent(TCGAggregations.self, forKey: .aggregations)
+        didYouMean = try? container.decodeIfPresent(TCGDidYouMean.self, forKey: .didYouMean)
+    }
+}
+
+private struct TCGDidYouMean: Decodable {
+    var original: String?
+    var suggestion: String?
 }
 
 private struct TCGAggregations: Decodable {
     var setName: [TCGAggBucket]?
+    var productTypeName: [TCGAggBucket]?
+    var productLineName: [TCGAggBucket]?
 }
 
 private struct TCGAggBucket: Decodable {
@@ -370,6 +401,11 @@ private struct TCGAggBucket: Decodable {
     var count: Double?
 
     enum CodingKeys: String, CodingKey { case value, count }
+
+    var facet: SearchFacet? {
+        guard let value, !value.isEmpty else { return nil }
+        return SearchFacet(value: value, count: Int(count ?? 0))
+    }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -386,6 +422,7 @@ private struct TCGAggBucket: Decodable {
 
 private struct TCGAttributes: Decodable {
     var number: String?
+    var releaseDate: String?
 }
 
 private struct TCGProduct: Decodable {
@@ -400,10 +437,11 @@ private struct TCGProduct: Decodable {
     var medianPrice: Double?
     var foilOnly: Bool?
     var customAttributes: TCGAttributes?
+    var setCode: String?
 
     enum CodingKeys: String, CodingKey {
         case productId, productName, setName, setId, rarityName, productLineName
-        case marketPrice, lowestPrice, medianPrice, foilOnly, customAttributes
+        case marketPrice, lowestPrice, medianPrice, foilOnly, customAttributes, setCode
     }
 
     init(from decoder: Decoder) throws {
@@ -418,7 +456,8 @@ private struct TCGProduct: Decodable {
         lowestPrice = Self.positive(try container.decodeIfPresent(Double.self, forKey: .lowestPrice))
         medianPrice = Self.positive(try container.decodeIfPresent(Double.self, forKey: .medianPrice))
         foilOnly = try container.decodeIfPresent(Bool.self, forKey: .foilOnly)
-        customAttributes = try container.decodeIfPresent(TCGAttributes.self, forKey: .customAttributes)
+        customAttributes = try? container.decodeIfPresent(TCGAttributes.self, forKey: .customAttributes)
+        setCode = try? container.decodeIfPresent(String.self, forKey: .setCode)
     }
 
     func asCard() -> RemoteCard {
@@ -435,9 +474,10 @@ private struct TCGProduct: Decodable {
                 id: setId.map(String.init) ?? "",
                 name: setName ?? "Unknown set",
                 series: productLineName == "Pokemon Japan" ? "Japan" : nil,
-                releaseDate: nil,
+                releaseDate: customAttributes?.releaseDate.map { String($0.prefix(10)) },
                 printedTotal: parsed.total,
-                images: nil
+                images: nil,
+                code: setCode
             ),
             images: RemoteImages(
                 small: "https://tcgplayer-cdn.tcgplayer.com/product/\(id)_200w.jpg",
@@ -481,7 +521,105 @@ private struct TCGProduct: Decodable {
 private struct SearchPage {
     var cards: [RemoteCard]
     var total: Int
-    var sets: [SetChoice]
+    var facets: SearchFacets
+    var didYouMean: String?
+}
+
+struct SearchFacet: Hashable, Sendable, Identifiable {
+    var value: String
+    var count: Int
+    var id: String { value }
+}
+
+struct SearchFacets: Hashable, Sendable {
+    var sets: [SearchFacet] = []
+    var types: [SearchFacet] = []
+    var lines: [SearchFacet] = []
+}
+
+/// Choices from the filter bar. Words in the query ("japanese", "sealed") can also set these.
+struct SearchOptions: Equatable, Hashable, Sendable {
+    enum Language: String, CaseIterable, Identifiable, Sendable {
+        case all, english, japanese
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .all: "All"
+            case .english: "English"
+            case .japanese: "Japanese"
+            }
+        }
+        var productLines: [String] {
+            switch self {
+            case .all: ["pokemon", "pokemon-japan"]
+            case .english: ["pokemon"]
+            case .japanese: ["pokemon-japan"]
+            }
+        }
+    }
+
+    enum Kind: String, CaseIterable, Identifiable, Sendable {
+        case all, cards, sealed
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .all: "Everything"
+            case .cards: "Singles"
+            case .sealed: "Sealed"
+            }
+        }
+        var productTypes: [String] {
+            switch self {
+            case .all: []
+            case .cards: ["Cards"]
+            case .sealed: ["Sealed Products"]
+            }
+        }
+    }
+
+    enum Sort: String, CaseIterable, Identifiable, Sendable {
+        case best, priceHigh, priceLow, newest, oldest, name
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .best: "Best match"
+            case .priceHigh: "Price: high to low"
+            case .priceLow: "Price: low to high"
+            case .newest: "Newest sets"
+            case .oldest: "Oldest sets"
+            case .name: "Name"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .best: "sparkles"
+            case .priceHigh: "arrow.down.circle"
+            case .priceLow: "arrow.up.circle"
+            case .newest: "calendar.badge.clock"
+            case .oldest: "clock.arrow.circlepath"
+            case .name: "textformat"
+            }
+        }
+        var body: TCGSearchBody.Sort {
+            switch self {
+            case .best: .relevance
+            case .priceHigh: .priceHigh
+            case .priceLow: .priceLow
+            case .newest: .newest
+            case .oldest: .oldest
+            case .name: .name
+            }
+        }
+    }
+
+    var language: Language = .all
+    var kind: Kind = .all
+    var sort: Sort = .best
+    var setName: String? = nil
+
+    static let standard = SearchOptions()
+
+    var isDefault: Bool { self == .standard }
 }
 
 struct MarketSearch: Sendable {
@@ -492,13 +630,40 @@ struct MarketSearch: Sendable {
     var number: (Int, Int)?
     var numberText: String?
     var summary: String
+    var options: SearchOptions = .standard
+    var inferredSets = false
+    var correction: String? = nil
 
     static let empty = MarketSearch(apiQuery: "", sets: [], rarities: [], nameTokens: [], number: nil, numberText: nil, summary: "")
-}
 
-private struct SetChoice {
-    var name: String
-    var count: Int
+    fileprivate var context: RankContext {
+        RankContext(nameTokens: nameTokens, number: number, rarities: rarities, sets: sets)
+    }
+
+    var hasInferredFilters: Bool { inferredSets || !rarities.isEmpty }
+
+    /// Drops filters that came from reading the words, and searches the words as typed.
+    fileprivate func relaxed(original: String) -> MarketSearch {
+        var plan = self
+        let parsed = ParsedSearch.parse(original)
+        if inferredSets { plan.sets = [] }
+        plan.rarities = []
+        plan.inferredSets = false
+        plan.nameTokens = parsed.nameTokens
+        plan.apiQuery = original
+        plan.summary = RankContext(nameTokens: plan.nameTokens, number: number, rarities: [], sets: plan.sets)
+            .summary(numberText: numberText)
+        return plan
+    }
+
+    fileprivate func corrected(to suggestion: String, refetch: Bool = true) -> MarketSearch {
+        var plan = self
+        let parsed = ParsedSearch.parse(suggestion)
+        plan.nameTokens = parsed.nameTokens
+        if refetch { plan.apiQuery = suggestion }
+        plan.correction = suggestion
+        return plan
+    }
 }
 
 private struct RankContext {
@@ -544,6 +709,7 @@ private struct RankContext {
 
 private struct ParsedSearch {
     var textForSets: String
+    var allTokens: [String]
     var nameTokens: [String]
     var number: (Int, Int)?
     var numberText: String?
@@ -597,6 +763,7 @@ private struct ParsedSearch {
         let nameTokens = tokens.filter { $0.count > 1 && !QueryLexicon.stopwords.contains($0) }
         return ParsedSearch(
             textForSets: tokens.joined(separator: " "),
+            allTokens: tokens,
             nameTokens: nameTokens,
             number: number,
             numberText: numberText,
