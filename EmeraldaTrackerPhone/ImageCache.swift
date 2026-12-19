@@ -32,14 +32,14 @@ final class ImageCache: @unchecked Sendable {
 
     func load(_ url: URL) async -> PlatformImage? {
         if let hit = cached(url) { return hit }
-        return await loader.run(url) { [session, memory] in
+        return await loader.run(url) { [self] in
             var request = URLRequest(url: url)
             request.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15", forHTTPHeaderField: "User-Agent")
-            guard let result = try? await session.data(for: request) else { return nil }
+            guard let result = try? await self.session.data(for: request) else { return nil }
             let (data, response) = result
             if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { return nil }
             guard let image = ImageCache.decode(data, maxPixel: 900) else { return nil }
-            memory.setObject(image, forKey: url as NSURL, cost: image.pixelArea * 4)
+            self.memory.setObject(image, forKey: url as NSURL, cost: image.pixelArea * 4)
             return image
         }
     }
