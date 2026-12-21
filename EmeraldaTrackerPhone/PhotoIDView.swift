@@ -485,12 +485,21 @@ struct PhotoIDView: View {
     @State private var picks: [PhotosPickerItem] = []
     @State private var hasKey = ClaudeCardID.shared.hasKey
     @State private var keyDraft = ""
+    @State private var index = CardIndexStore.shared
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 header
-                if !hasKey { keyCard }
+                if index.state == .loading || index.state == .failed {
+                    HStack(spacing: 8) {
+                        if index.state == .loading { ProgressView() } else { Image(systemName: "exclamationmark.triangle").foregroundStyle(Theme.down) }
+                        Text(index.state == .loading ? index.message : "The offline card index couldn’t load: \(index.message)")
+                            .font(.system(size: 12)).foregroundStyle(Theme.muted)
+                        if index.state == .failed { Button("Retry") { Task { await index.load(force: true) } } }
+                    }
+                }
+                if !hasKey && index.state == .failed { keyCard }
                 if store.photos.isEmpty {
                     emptyState
                 } else {
@@ -561,6 +570,7 @@ struct PhotoIDView: View {
             // Photo ID opens its sheets itself; don't reopen an old one.
             store.selection = nil
         }
+        .task { await CardIndexStore.shared.load() }
     }
 
     private var header: some View {
@@ -611,10 +621,10 @@ struct PhotoIDView: View {
 
     private var keyCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Add your Claude API key", systemImage: "key.fill")
+            Label("Add a Claude API key (optional)", systemImage: "key.fill")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.premium)
-            Text("Photo ID sends each photo to Claude. Get a key at console.anthropic.com; it’s billed by Anthropic and stored in this iPhone’s Keychain.")
+            Text("Cards are recognised on this iPhone first. With a key, Claude reads the ones it isn’t sure about. Get a key at console.anthropic.com; it’s billed by Anthropic and stored in this iPhone’s Keychain.")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)

@@ -510,3 +510,28 @@ struct PriceLabelSheet: View {
         .sheet(isPresented: $showingPrinter) { PrinterConnectSheet { showingPrinter = false } }
     }
 }
+
+/// Settings row: the offline card index and a button to fetch the newest one.
+struct CardIndexStatusRow: View {
+    @State private var index = CardIndexStore.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                Text("Offline card index").foregroundStyle(Theme.text)
+                Spacer()
+                Text(index.state == .ready ? "\(index.count.formatted()) cards\(index.built.isEmpty ? "" : " · \(index.built)")" : index.state == .idle ? "Not loaded yet" : index.message)
+                    .foregroundStyle(index.state == .failed ? Theme.down : Theme.muted)
+                    .lineLimit(1)
+                Button("Update now") { Task { await index.load(force: true) } }
+                    .buttonStyle(QuietButtonStyle())
+                    .disabled(index.state == .loading)
+            }
+            Text("Cards are recognised on this device first, against every English and Japanese card on TCGplayer (about 12 MB, rebuilt weekly). Claude is only asked when that isn’t sure, or when you choose Ask Claude.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.faint)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: 13))
+    }
+}

@@ -699,6 +699,7 @@ private struct PhotoIDSettingsSection: View {
             Text("Photo ID")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.faint)
+            CardIndexStatusRow()
             HStack(spacing: 8) {
                 SecureField(hasKey ? "Key saved — paste a new one to replace it" : "Claude API key (sk-ant-…)", text: $key)
                     .textFieldStyle(.roundedBorder)
@@ -750,7 +751,7 @@ private struct PhotoIDSettingsSection: View {
                         .foregroundStyle(Theme.muted)
                 }
             }
-            Text("Each photo is sent to Claude with the card identifier skill and billed to this key by Anthropic, usually a cent or two per photo with Sonnet. Get a key at console.anthropic.com. It’s kept in your Mac’s Keychain.")
+            Text("Photos sent to Claude go with the card identifier skill and billed to this key by Anthropic, usually a cent or two per photo with Sonnet. Get a key at console.anthropic.com. It’s kept in your Mac’s Keychain.")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
