@@ -475,18 +475,13 @@ enum CardRecognizer {
                 }
             }
         }
-        var ranked = short
-        if distances.count > 1 {
-            let closeIDs = Set(close.prefix(8).map(\.id))
-            let byPicture = ranked.filter { closeIDs.contains($0.id) && distances[$0.id] != nil }.sorted { distances[$0.id]! < distances[$1.id]! }
-            ranked = byPicture + ranked.filter { !byPicture.map(\.id).contains($0.id) }
-        }
+        // Fingerprint distance plus picture distance (150 points per 1.0), so a picture only overrules a clear fingerprint lead.
+        let worst = distances.values.max() ?? 0
+        func combined(_ r: (id: String, hash: Double)) -> Double { r.hash + 150 * Double(distances[r.id] ?? worst) }
+        let ranked = distances.isEmpty ? short : short.sorted { combined($0) < combined($1) }
         let top = ranked[0]
-        let others = ranked.dropFirst()
-        let hashGap = (others.map(\.hash).min() ?? .infinity) - top.hash
-        var pictureLead = false
-        if let d0 = distances[top.id], let d1 = others.compactMap({ distances[$0.id] }).min() { pictureLead = d1 - d0 >= max(0.05, d0 * 0.12) }
-        let confidence: Match.Confidence = top.hash <= 200 && (hashGap >= 40 || pictureLead) ? .high : top.hash <= 300 ? .medium : .low
+        let gap = ranked.count > 1 ? (distances.isEmpty ? ranked[1].hash - top.hash : combined(ranked[1]) - combined(top)) : .infinity
+        let confidence: Match.Confidence = top.hash <= 200 && gap >= (distances.isEmpty ? 40 : 25) ? .high : top.hash <= 300 ? .medium : .low
         return ranked.prefix(8).enumerated().compactMap { i, r in
             guard let card = cards[r.id] else { return nil }
             return Match(card: card, hash: r.hash, featureDistance: distances[r.id], confidence: i == 0 ? confidence : .alternative)
