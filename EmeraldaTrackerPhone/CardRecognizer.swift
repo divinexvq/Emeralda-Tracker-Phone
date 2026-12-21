@@ -296,8 +296,7 @@ enum CardRecognizer {
     }
 
     /// The card straightened to 250 × 349 (homography, bilinear).
-    static func warp(_ image: RGBImage, _ q: CardQuad) -> RGBImage {
-        let W = cardWidth, H = cardHeight
+    static func warp(_ image: RGBImage, _ q: CardQuad, width W: Int = cardWidth, height H: Int = cardHeight) -> RGBImage {
         // Homography mapping the unit rectangle to the quad.
         let (x0, y0) = (Double(q[0].x), Double(q[0].y)), (x1, y1) = (Double(q[1].x), Double(q[1].y))
         let (x2, y2) = (Double(q[2].x), Double(q[2].y)), (x3, y3) = (Double(q[3].x), Double(q[3].y))
@@ -362,6 +361,49 @@ enum CardRecognizer {
             if hue >= 95 && hue <= 125 { blue += 1 }
         }
         return Double(blue) / Double(n) > 0.45
+    }
+
+    // MARK: Reading the card number
+
+    /// "054/091" → "54/91", "SVP 053" → "SVP53": the form card numbers are compared in.
+    static func normalisedNumber(_ text: String) -> String {
+        let cleaned = text.uppercased().filter { !$0.isWhitespace }
+        var out = ""
+        var digits = ""
+        func flush() { if !digits.isEmpty { out += String(Int(digits) ?? 0); digits = "" } }
+        for ch in cleaned {
+            if ch.isASCII && ch.isNumber { digits.append(ch) } else { flush(); if ch.isLetter || ch == "/" { out.append(ch) } }
+        }
+        flush()
+        return out
+    }
+
+    /// Reads the collector number printed at the bottom of the card ("125/197", "SWSH020"), either way up.
+    static func readNumbers(_ image: RGBImage, _ q: CardQuad?) -> Set<String> {
+        guard let q else { return [] }
+        let big = warp(image, q, width: 600, height: 838)
+        guard let cg = big.cgImage() else { return [] }
+        var found = Set<String>()
+        let strips = [CGRect(x: 0, y: 760, width: 600, height: 78), CGRect(x: 0, y: 0, width: 600, height: 78)]
+        for (i, rect) in strips.enumerated() {
+            guard var strip = cg.cropping(to: rect) else { continue }
+            if i == 1, let turned = rotate90(strip).flatMap(rotate90) { strip = turned }
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = false
+            try? VNImageRequestHandler(cgImage: strip, options: [:]).perform([request])
+            for line in request.results ?? [] {
+                guard let text = line.topCandidates(1).first?.string else { continue }
+                for pattern in [#"\d{1,3}\s*/\s*\d{1,3}"#, #"(SWSH|SVP|SV|SM|XY|BW|TG|GG|SWSHP)\s*\d{1,3}"#] {
+                    var search = text.startIndex..<text.endIndex
+                    while let r = text.range(of: pattern, options: [.regularExpression, .caseInsensitive], range: search) {
+                        found.insert(normalisedNumber(String(text[r])))
+                        search = r.upperBound..<text.endIndex
+                    }
+                }
+            }
+        }
+        return found
     }
 
     // MARK: Checking against TCGplayer's pictures
@@ -446,7 +488,7 @@ enum CardRecognizer {
     }
 
     /// Identifies one card from views of it (straightened, plain). Best first; the first carries the confidence.
-    static func identify(views: [RGBImage], index: CardIndexData, japanese: Bool? = nil, check: Bool = true) async -> [Match] {
+    static func identify(views: [RGBImage], index: CardIndexData, japanese: Bool? = nil, check: Bool = true, numbers: Set<String> = []) async -> [Match] {
         var fps: [[UInt8]] = []
         for v in views { fps.append(CardFingerprint.fingerprint(v)); fps.append(CardFingerprint.fingerprint(v.rotated180)) }
         let short = index.shortlist(fps, count: 12, language: japanese)
@@ -477,11 +519,17 @@ enum CardRecognizer {
         }
         // Fingerprint distance plus picture distance (150 points per 1.0), so a picture only overrules a clear fingerprint lead.
         let worst = distances.values.max() ?? 0
-        func combined(_ r: (id: String, hash: Double)) -> Double { r.hash + 150 * Double(distances[r.id] ?? worst) }
-        let ranked = distances.isEmpty ? short : short.sorted { combined($0) < combined($1) }
+        // The number read off the card settles reprints with the same artwork (e.g. 125/197 vs 054/091).
+        func numberMatches(_ id: String) -> Bool {
+            guard !numbers.isEmpty, let number = cards[id]?.number, !number.isEmpty else { return false }
+            let n = normalisedNumber(number)
+            return numbers.contains(n) || numbers.contains { $0.split(separator: "/").first == n.split(separator: "/").first && n.contains("/") == false }
+        }
+        func combined(_ r: (id: String, hash: Double)) -> Double { r.hash + 150 * Double(distances[r.id] ?? worst) - (numberMatches(r.id) ? 80 : 0) }
+        let ranked = short.sorted { combined($0) < combined($1) }
         let top = ranked[0]
-        let gap = ranked.count > 1 ? (distances.isEmpty ? ranked[1].hash - top.hash : combined(ranked[1]) - combined(top)) : .infinity
-        let confidence: Match.Confidence = top.hash <= 200 && gap >= (distances.isEmpty ? 40 : 25) ? .high : top.hash <= 300 ? .medium : .low
+        let gap = ranked.count > 1 ? combined(ranked[1]) - combined(top) : .infinity
+        let confidence: Match.Confidence = top.hash <= 200 && (numberMatches(top.id) || gap >= (distances.isEmpty ? 40 : 25)) ? .high : top.hash <= 300 ? .medium : .low
         return ranked.prefix(8).enumerated().compactMap { i, r in
             guard let card = cards[r.id] else { return nil }
             return Match(card: card, hash: r.hash, featureDistance: distances[r.id], confidence: i == 0 ? confidence : .alternative)
@@ -500,7 +548,14 @@ enum CardRecognizer {
         for (corners, views) in work {
             let view = views[0]
             if isCardBack(view) { out.append(FoundCard(corners: corners, view: view, matches: [], isBack: true)); continue }
-            let matches = await identify(views: views, index: index, check: check)
+            var numbers = Set<String>()
+            if let corners {
+                numbers = await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: readNumbers(full, corners)) }
+                }
+            }
+            if debugLog { print("  number read: \(numbers.sorted().joined(separator: ", "))") }
+            let matches = await identify(views: views, index: index, check: check, numbers: numbers)
             out.append(FoundCard(corners: corners, view: view, matches: matches, isBack: false))
         }
         return out
