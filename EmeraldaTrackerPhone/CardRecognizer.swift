@@ -523,7 +523,14 @@ enum CardRecognizer {
         func numberMatches(_ id: String) -> Bool {
             guard !numbers.isEmpty, let number = cards[id]?.number, !number.isEmpty else { return false }
             let n = normalisedNumber(number)
-            return numbers.contains(n) || numbers.contains { $0.split(separator: "/").first == n.split(separator: "/").first && n.contains("/") == false }
+            let parts = n.split(separator: "/").map(String.init)
+            return numbers.contains { read in
+                let got = read.split(separator: "/").map(String.init)
+                guard got.first == parts.first, let head = got.first, !head.isEmpty else { return false }
+                // A total cut short by the photo ("66/19" for 066/197) still counts.
+                if got.count < 2 || parts.count < 2 { return got.count == parts.count }
+                return parts[1].hasPrefix(got[1]) || got[1].hasPrefix(parts[1])
+            }
         }
         func combined(_ r: (id: String, hash: Double)) -> Double { r.hash + 150 * Double(distances[r.id] ?? worst) - (numberMatches(r.id) ? 80 : 0) }
         let ranked = short.sorted { combined($0) < combined($1) }
