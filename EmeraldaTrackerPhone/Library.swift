@@ -486,6 +486,17 @@ final class Library {
         return "Removed \(removed) × \(name) without a sale"
     }
 
+    /// Removes whole lots without recording sales (lost, given away, or added by mistake).
+    func removeLots(ids: Set<UUID>) -> String? {
+        let units = lots.filter { ids.contains($0.id) }.reduce(0) { $0 + $1.quantity }
+        let count = lots.filter { ids.contains($0.id) }.count
+        guard count > 0 else { return nil }
+        lots.removeAll { ids.contains($0.id) }
+        recordSnapshot()
+        save()
+        return "Removed \(units) \(units == 1 ? "card" : "cards") (\(count) \(count == 1 ? "lot" : "lots")) without a sale"
+    }
+
     func undoSale(id: UUID) -> String? {
         guard let saleIndex = sales.firstIndex(where: { $0.id == id }) else { return nil }
         let sale = sales[saleIndex]

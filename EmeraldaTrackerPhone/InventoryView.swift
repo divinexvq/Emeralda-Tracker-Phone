@@ -10,8 +10,14 @@ struct InventoryView: View {
     @State private var deletingCollection = false
     @State private var collectionName = ""
     @State private var selecting = false
+    @State private var removingChosen = false
     @State private var bundleIDs: Set<UUID> = []
     @State private var sellingBundle = false
+
+    private var removeTitle: String {
+        let units = library.lots.filter { bundleIDs.contains($0.id) }.reduce(0) { $0 + $1.quantity }
+        return "Remove \(units) \(units == 1 ? "card" : "cards") without selling?"
+    }
 
     var body: some View {
         let rows = visibleLots
@@ -113,10 +119,16 @@ struct InventoryView: View {
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
                 if selecting {
-                    Button("Cancel") {
-                        withAnimation(Motion.snappy) {
-                            selecting = false
-                            bundleIDs.removeAll()
+                    HStack {
+                        Button("Cancel") {
+                            withAnimation(Motion.snappy) {
+                                selecting = false
+                                bundleIDs.removeAll()
+                            }
+                        }
+                        let visible = Set(visibleLots.map(\.id))
+                        Button(visible.isSubset(of: bundleIDs) && !visible.isEmpty ? "Deselect all" : "Select all") {
+                            if visible.isSubset(of: bundleIDs) { bundleIDs.subtract(visible) } else { bundleIDs.formUnion(visible) }
                         }
                     }
                 }
@@ -128,17 +140,30 @@ struct InventoryView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if selecting {
-                Button {
-                    sellingBundle = true
-                } label: {
-                    Text(bundleIDs.count < 2 ? "Pick at least 2 cards" : "Sell \(bundleIDs.count) as a bundle")
-                        .font(.system(size: 15, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                HStack(spacing: 10) {
+                    Button(role: .destructive) {
+                        removingChosen = true
+                    } label: {
+                        Text("Remove")
+                            .font(.system(size: 15, weight: .semibold))
+                            .padding(.vertical, 6)
+                            .padding(.horizontal, 6)
+                    }
+                    .buttonStyle(.glass)
+                    .tint(Theme.down)
+                    .disabled(bundleIDs.isEmpty)
+                    Button {
+                        sellingBundle = true
+                    } label: {
+                        Text(bundleIDs.count < 2 ? "Pick at least 2 to bundle" : "Sell \(bundleIDs.count) as a bundle")
+                            .font(.system(size: 15, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(Theme.gold)
+                    .disabled(bundleIDs.count < 2)
                 }
-                .buttonStyle(.glassProminent)
-                .tint(Theme.gold)
-                .disabled(bundleIDs.count < 2)
                 .padding(.horizontal, 20)
                 .padding(.bottom, 8)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -201,6 +226,19 @@ struct InventoryView: View {
         } message: {
             Text("Cards in this collection are removed from inventory. This is not a sale. Sales history stays as it is.")
         }
+        .alert(removeTitle, isPresented: $removingChosen) {
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) {
+                if let message = library.removeLots(ids: bundleIDs) {
+                    SoundFX.shared.play(.whoosh)
+                    session.showBanner(message)
+                }
+                bundleIDs.removeAll()
+                selecting = false
+            }
+        } message: {
+            Text("They’ll be taken out of your collection. No sales are recorded, so they won’t count towards revenue or profit. Use this for cards that were lost, given away or added by mistake.")
+        }
         .sheet(isPresented: $sellingBundle) {
             SellBundleSheet(lotIDs: Array(bundleIDs), lots: library.lots) {
                 bundleIDs.removeAll()
@@ -213,7 +251,7 @@ struct InventoryView: View {
 
     private var modeHint: String? {
         if session.tradeOpen { return "Tap the cards you’re giving. Find the cards you’re taking in Search." }
-        if selecting { return "Tap the cards sold together. Each one’s price is its share of the bundle’s market value." }
+        if selecting { return "Tap cards to remove them, or to sell them together as a bundle (each one’s price is its share of the bundle’s market value)." }
         return nil
     }
 
@@ -270,7 +308,7 @@ struct InventoryView: View {
     private func moreMenu(_ selectedCollection: CardCollection?) -> some View {
         Menu {
             Section {
-                Button("Sell several as a bundle", systemImage: "checklist") {
+                Button("Select cards…", systemImage: "checklist") {
                     withAnimation(Motion.snappy) { selecting = true }
                 }
                 .disabled(session.tradeOpen)
