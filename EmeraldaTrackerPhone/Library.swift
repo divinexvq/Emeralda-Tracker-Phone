@@ -667,6 +667,14 @@ final class Library {
         save()
     }
 
+    func setPhotos(id: UUID, photos: [String]) {
+        guard let index = lots.firstIndex(where: { $0.id == id }) else { return }
+        let value: [String]? = photos.isEmpty ? nil : photos
+        guard lots[index].photos != value else { return }
+        lots[index].photos = value
+        save()
+    }
+
     func updateNotes(id: UUID, notes: String) {
         guard let index = lots.firstIndex(where: { $0.id == id }) else { return }
         guard lots[index].notes != notes else { return }

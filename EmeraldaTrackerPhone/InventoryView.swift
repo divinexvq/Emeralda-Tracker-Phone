@@ -80,6 +80,13 @@ struct InventoryView: View {
                                     Button("Sell…", systemImage: "dollarsign.circle") {
                                         session.sellRequest = SellRequest(lotID: lot.id)
                                     }
+                                    Button("Print price label", systemImage: "printer") {
+                                        LabelStore.shared.request = PriceLabelRequest(items: [PriceLabelItem(title: "\(lot.name) · \(lot.setName)", fields: LabelStore.fields(lot: lot, market: PortfolioMath.unitMarket(lot, quote: session.price(for: lot))), copies: lot.quantity)])
+                                    }
+                                    Button("List on eBay", systemImage: "bag") {
+                                        ListingStore.shared.add(lot: lot, market: PortfolioMath.unitMarket(lot, quote: session.price(for: lot)))
+                                        session.showBanner("Added \(lot.name) to the eBay list.", sound: .coin)
+                                    }
                                     Button("Give in a trade", systemImage: "arrow.left.arrow.right") {
                                         if !session.tradeOpen { session.openTrade() }
                                         toggleOutgoing(lot)
@@ -271,6 +278,16 @@ struct InventoryView: View {
                     session.openTrade()
                 }
                 .disabled(session.tradeOpen)
+            }
+            Section {
+                Button("Label maker", systemImage: "tag") { LabelStore.shared.showDesigner = true }
+                Button("eBay list (\(ListingStore.shared.drafts.count))", systemImage: "bag") { ListingStore.shared.showList = true }
+                Button("Price labels for these cards…", systemImage: "printer") {
+                    LabelStore.shared.request = PriceLabelRequest(items: visibleLots.map { lot in
+                        PriceLabelItem(title: "\(lot.name) · \(lot.setName)", fields: LabelStore.fields(lot: lot, market: PortfolioMath.unitMarket(lot, quote: session.price(for: lot))))
+                    })
+                }
+                .disabled(visibleLots.isEmpty)
             }
             Section("Collections") {
                 Button("New collection…", systemImage: "folder.badge.plus") {

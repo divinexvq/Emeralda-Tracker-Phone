@@ -8,8 +8,13 @@ struct RootView: View {
     @State private var tradeDetent: PresentationDetent = .medium
     @State private var showLogDetent: PresentationDetent = .medium
 
+    @State private var labelStore = LabelStore.shared
+    @State private var listingStore = ListingStore.shared
+
     var body: some View {
         @Bindable var session = session
+        @Bindable var labels = labelStore
+        @Bindable var listings = listingStore
         TabView(selection: tabSelection) {
             Tab("Portfolio", systemImage: "chart.line.uptrend.xyaxis", value: AppTab.portfolio) {
                 NavigationStack { PortfolioView() }
@@ -39,6 +44,27 @@ struct RootView: View {
         }
         .animation(Motion.bouncy, value: session.banner)
         .preferredColorScheme(.dark)
+        .sheet(isPresented: $labels.showDesigner) {
+            NavigationStack {
+                LabelsView()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { labelStore.showDesigner = false } } }
+            }
+            .environment(library)
+            .environment(session)
+        }
+        .sheet(isPresented: $listings.showList) {
+            NavigationStack {
+                ListingsView()
+                    .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { listingStore.showList = false } } }
+            }
+            .environment(library)
+            .environment(session)
+        }
+        .sheet(item: $labels.request) { request in
+            PriceLabelSheet(request: request)
+                .environment(session)
+                .presentationDetents([.medium, .large])
+        }
         .sheet(item: $session.addRequest) { request in
             NavigationStack {
                 AddLotSheet(

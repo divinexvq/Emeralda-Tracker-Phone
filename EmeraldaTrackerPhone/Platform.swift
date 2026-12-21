@@ -29,6 +29,14 @@ extension PlatformImage {
         #endif
     }
 
+    var cg: CGImage? {
+        #if canImport(UIKit)
+        cgImage
+        #else
+        cgImage(forProposedRect: nil, context: nil, hints: nil)
+        #endif
+    }
+
     var pixelArea: Int {
         #if canImport(UIKit)
         Int(size.width * scale * size.height * scale)

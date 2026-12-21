@@ -11,6 +11,7 @@ import UIKit
 struct ScanPhoto: Identifiable {
     enum Status: Equatable {
         case queued
+        case looking
         case reading
         case matching
         case done
@@ -19,6 +20,7 @@ struct ScanPhoto: Identifiable {
         var label: String {
             switch self {
             case .queued: "Waiting"
+            case .looking: "Recognising cards…"
             case .reading: "Claude is reading…"
             case .matching: "Finding on TCGplayer…"
             case .done: "Done"
@@ -26,8 +28,10 @@ struct ScanPhoto: Identifiable {
             }
         }
 
-        var busy: Bool { self == .queued || self == .reading || self == .matching }
+        var busy: Bool { self == .queued || self == .looking || self == .reading || self == .matching }
     }
+
+    enum Method { case offline, claude }
 
     let id = UUID()
     var url: URL
@@ -39,6 +43,7 @@ struct ScanPhoto: Identifiable {
     var notes: String?
     var tokens = 0
     var addedAt = Date()
+    var method: Method?
 }
 
 struct ScanCard: Identifiable {
@@ -50,6 +55,9 @@ struct ScanCard: Identifiable {
     var chosenID: String?
     var matching = true
     var actions: Set<String> = []
+    var matches: [CardRecognizer.Match]?
+    var corners: CardQuad?
+    var photoPaths: [String] = []
 
     var chosen: RemoteCard? {
         guard let chosenID else { return nil }
@@ -144,14 +152,18 @@ final class CardScanStore {
         return folder
     }()
 
-    func retry(_ photoID: UUID) {
+    func retry(_ photoID: UUID, method: ScanPhoto.Method? = nil) {
         guard let index = photos.firstIndex(where: { $0.id == photoID }) else { return }
         for id in photos[index].cardIDs { cards[id] = nil }
         photos[index].cardIDs = []
         photos[index].notes = nil
+        photos[index].method = method
         photos[index].status = .queued
         pump()
     }
+
+    /// Sends one photo to Claude whatever the offline recognizer thought.
+    func askClaude(_ photoID: UUID) { retry(photoID, method: .claude) }
 
     func remove(_ photoID: UUID) {
         guard let index = photos.firstIndex(where: { $0.id == photoID }) else { return }
@@ -174,7 +186,7 @@ final class CardScanStore {
     private func pump() {
         while running < concurrency, let index = photos.lastIndex(where: { $0.status == .queued }) {
             let id = photos[index].id
-            photos[index].status = .reading
+            photos[index].status = photos[index].method == .claude ? .reading : .looking
             running += 1
             Task {
                 await identify(id)
@@ -185,6 +197,98 @@ final class CardScanStore {
     }
 
     private func identify(_ photoID: UUID) async {
+        guard let photo = photos.first(where: { $0.id == photoID }) else { return }
+        var offlineNote: String?
+        if photo.method != .claude {
+            if await identifyOffline(photoID) { return }
+            offlineNote = CardIndexStore.shared.state == .failed ? "Offline recognizer: \(CardIndexStore.shared.message)" : "The offline recognizer wasn’t sure about this photo."
+        }
+        guard ClaudeCardID.shared.hasKey else {
+            if let index = photos.firstIndex(where: { $0.id == photoID }), photos[index].cardIDs.isEmpty {
+                photos[index].status = .failed("\(offlineNote ?? "No cards recognised.") Add a Claude API key in Settings to ask Claude about hard photos.")
+                SoundFX.shared.play(.error)
+            }
+            return
+        }
+        if let index = photos.firstIndex(where: { $0.id == photoID }) {
+            for id in photos[index].cardIDs { cards[id] = nil }
+            photos[index].cardIDs = []
+            photos[index].method = .claude
+            photos[index].status = .reading
+        }
+        await identifyWithClaude(photoID)
+    }
+
+    /// The Card Identifier's way, on the phone: find each card, fingerprint it, check it against TCGplayer's pictures.
+    /// Returns true when the results are worth keeping (at least one card it's reasonably sure of).
+    private func identifyOffline(_ photoID: UUID) async -> Bool {
+        guard let photo = photos.first(where: { $0.id == photoID }) else { return true }
+        let store = CardIndexStore.shared
+        await store.load()
+        guard let data = store.data, let index = photos.firstIndex(where: { $0.id == photoID }) else { return false }
+        photos[index].status = .looking
+        photos[index].method = .offline
+        let url = photo.url
+        let result: (CGImage, [CardRecognizer.FoundCard])? = await Task.detached(priority: .userInitiated) {
+            guard let image = ClaudeCardID.loadImage(url, maxPixel: 1800) else { return nil }
+            return (image, await CardRecognizer.identify(photo: image, index: data))
+        }.value
+        guard let (image, found) = result, let i = photos.firstIndex(where: { $0.id == photoID }) else { return false }
+        photos[i].full = image
+        let fronts = found.filter { !$0.isBack && !$0.matches.isEmpty }
+        let sure = fronts.filter { $0.matches[0].confidence == .high || $0.matches[0].confidence == .medium }
+        if sure.isEmpty && (ClaudeCardID.shared.hasKey || fronts.isEmpty) { return false }
+        var ids: [UUID] = []
+        let w = Double(image.width), h = Double(image.height)
+        for f in fronts {
+            let m = f.matches[0]
+            let box = f.corners.map { q -> CardRead.Box in
+                let xs = q.map { Double($0.x) / w }, ys = q.map { Double($0.y) / h }
+                return CardRead.Box(x: max(0, xs.min()!), y: max(0, ys.min()!), width: min(1, xs.max()!) - max(0, xs.min()!), height: min(1, ys.max()!) - max(0, ys.min()!))
+            }
+            let read = CardRead(name: m.card.name, language: m.card.japanese ? "Japanese" : "English", setName: m.card.set, number: m.card.number, rarity: m.card.rarity,
+                                confidence: m.confidence == .alternative ? "low" : m.confidence.rawValue, box: box,
+                                notes: "Recognised offline\(m.featureDistance.map { String(format: " (picture distance %.2f)", $0) } ?? "").")
+            var card = ScanCard(photoID: photoID, read: read, crop: f.view.cgImage().map { PlatformImage.from($0) })
+            card.matches = f.matches
+            card.corners = f.corners
+            cards[card.id] = card
+            ids.append(card.id)
+        }
+        photos[i].cardIDs = ids
+        photos[i].status = .matching
+        let skipped = found.count - fronts.count
+        if skipped > 0 { photos[i].notes = "\(skipped) card \(skipped == 1 ? "back" : "backs") skipped." }
+        if ids.count == 1, selection == .photo(photoID) { selection = .card(ids[0]) }
+        await withTaskGroup(of: Void.self) { group in
+            for id in ids { group.addTask { @MainActor in await self.matchOffline(id) } }
+        }
+        if let i = photos.firstIndex(where: { $0.id == photoID }) { photos[i].status = .done }
+        SoundFX.shared.play(.success)
+        return true
+    }
+
+    /// TCGplayer details for the recognised card and its look-alikes (the index uses the same product IDs).
+    private func matchOffline(_ cardID: UUID) async {
+        guard let matches = cards[cardID]?.matches else { return }
+        var found: [RemoteCard] = []
+        await withTaskGroup(of: (Int, RemoteCard?).self) { group in
+            for (i, m) in matches.prefix(6).enumerated() {
+                group.addTask { (i, try? await PokemonAPI().card(id: m.card.id)) }
+            }
+            var got: [(Int, RemoteCard)] = []
+            for await (i, card) in group { if let card { got.append((i, card)) } }
+            found = got.sorted { $0.0 < $1.0 }.map(\.1)
+        }
+        guard cards[cardID] != nil else { return }
+        if found.isEmpty { await match(cardID); return }
+        cards[cardID]?.candidates = found
+        cards[cardID]?.chosenID = found[0].id
+        cards[cardID]?.matching = false
+        ImageCache.shared.prefetch(found.prefix(4).compactMap { URL(string: $0.images?.large ?? "") })
+    }
+
+    private func identifyWithClaude(_ photoID: UUID) async {
         guard let photo = photos.first(where: { $0.id == photoID }) else { return }
         do {
             let url = photo.url
@@ -494,6 +598,9 @@ struct PhotoIDView: View {
             }
             .disabled(store.photos.isEmpty)
             Divider()
+            Button("Label maker", systemImage: "tag") { LabelStore.shared.showDesigner = true }
+            Button("eBay list (\(ListingStore.shared.drafts.count))", systemImage: "bag") { ListingStore.shared.showList = true }
+            Divider()
             Button("Photo ID settings", systemImage: "gearshape") {
                 session.settingsOpen = true
             }
@@ -678,6 +785,10 @@ private struct PhotoCard: View {
         .contextMenu {
             Button("Identify again", systemImage: "arrow.clockwise") { store.retry(photo.id) }
                 .disabled(photo.status.busy)
+            if photo.method == .offline, ClaudeCardID.shared.hasKey {
+                Button("Ask Claude", systemImage: "sparkles") { store.askClaude(photo.id) }
+                    .disabled(photo.status.busy)
+            }
             Button("Remove photo", systemImage: "trash", role: .destructive) { store.remove(photo.id) }
         }
     }
@@ -715,6 +826,14 @@ struct ScanPhotoDetail: View {
                             .foregroundStyle(photo.status.busy ? Theme.gold : Theme.muted)
                     }
                     Spacer()
+                    if !photo.status.busy, photo.method == .offline, ClaudeCardID.shared.hasKey {
+                        Button {
+                            store.askClaude(photo.id)
+                        } label: {
+                            Label("Ask Claude", systemImage: "sparkles")
+                        }
+                        .buttonStyle(QuietButtonStyle())
+                    }
                     if !photo.status.busy {
                         Button {
                             store.retry(photo.id)
@@ -1012,6 +1131,22 @@ struct ScanCardDetail: View {
                     handOff { session.addToTrade(card) }
                 } label: {
                     Label("Take in trade", systemImage: "arrow.left.arrow.right")
+                }
+                .buttonStyle(QuietButtonStyle())
+                Button {
+                    let item = PriceLabelItem(title: "\(card.name) · \(card.set.name)", fields: LabelStore.fields(card: card, variant: selected))
+                    handOff { LabelStore.shared.request = PriceLabelRequest(items: [item]) }
+                } label: {
+                    Label("Price label", systemImage: "printer")
+                }
+                .buttonStyle(QuietButtonStyle())
+                Button {
+                    ListingStore.shared.add(card: card, variant: selected, condition: read.slab == .raw ? read.conditionEstimate.rawValue : nil,
+                                            photoPaths: scan.photoPaths.isEmpty ? ListingPhotos.save(scan.crop?.cg, name: card.name) : scan.photoPaths)
+                    store.mark(scan.id, "ebay")
+                    session.showBanner("Added \(card.name) to the eBay list.", sound: .coin)
+                } label: {
+                    Label(scan.actions.contains("ebay") ? "On eBay list" : "List on eBay", systemImage: "bag")
                 }
                 .buttonStyle(QuietButtonStyle())
                 if let raw = card.tcgplayer?.url, let url = URL(string: raw) {

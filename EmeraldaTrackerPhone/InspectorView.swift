@@ -189,6 +189,18 @@ private struct LotInspector: View {
                 }
                 .buttonStyle(GoldButtonStyle())
 
+                HStack(spacing: 8) {
+                    Button {
+                        LabelStore.shared.request = PriceLabelRequest(items: [PriceLabelItem(title: "\(lot.name) · \(lot.setName)", fields: LabelStore.fields(lot: lot, market: PortfolioMath.unitMarket(lot, quote: session.price(for: lot))), copies: lot.quantity)])
+                    } label: { Label("Price label", systemImage: "printer") }
+                        .buttonStyle(QuietButtonStyle())
+                    Button {
+                        ListingStore.shared.add(lot: lot, market: PortfolioMath.unitMarket(lot, quote: session.price(for: lot)))
+                        session.showBanner("Added \(lot.name) to the eBay list.", sound: .coin)
+                    } label: { Label("List on eBay", systemImage: "bag") }
+                        .buttonStyle(QuietButtonStyle())
+                }
+
                 Button("Remove without selling") {
                     session.removeRequest = RemoveRequest(lotID: lot.id)
                 }
