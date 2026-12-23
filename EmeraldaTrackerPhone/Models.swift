@@ -110,6 +110,8 @@ struct Lot: Codable, Identifiable, Hashable {
     var grade: String? = nil
     /// Hosted photo URLs (eBay listing photos), shared between devices.
     var photos: [String]? = nil
+    /// When it went up on eBay (set in the Windows app); unlisted without one.
+    var listedAt: Date? = nil
 
     var numberLabel: String {
         if let printedTotal, printedTotal > 0 {
