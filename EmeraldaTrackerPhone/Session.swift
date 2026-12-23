@@ -629,6 +629,8 @@ final class Session {
         var updates: [(id: UUID, market: Double, low: Double?, mid: Double?, high: Double?, url: String?)] = []
         for lot in library.lots where cardIDs.contains(lot.cardID) {
             if SlabGrade.resolve(lot.grade) != .raw { continue }
+            // 1st Edition and Unlimited copies are priced by the Windows app from their own sales; the price here mixes printings.
+            if (lot.marketPrice ?? 0) > 0, lot.variant.hasPrefix("1stEdition") || lot.variant.hasPrefix("unlimited") { continue }
             let card = detailCache[lot.cardID]
             let condition = CardCondition.resolve(lot.condition)
             if condition != .nearMint {
