@@ -102,6 +102,12 @@ final class SyncEngine {
         restartLoop()
     }
 
+    /// The same Cloudflare server hosts eBay listing photos.
+    var photoHost: (address: String, key: String)? {
+        guard !address.isEmpty, let key = SyncKeychain.read() else { return nil }
+        return (address, key)
+    }
+
     func configure(address rawAddress: String, key rawKey: String?) {
         var trimmed = rawAddress.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty, !trimmed.lowercased().hasPrefix("http") {

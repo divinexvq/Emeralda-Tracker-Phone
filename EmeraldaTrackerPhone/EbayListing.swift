@@ -265,7 +265,6 @@ final class ListingStore {
 
     private static let draftsKey = "Emeralda.ebayDrafts"
     private static let optionsKey = "Emeralda.ebayListing"
-    private static let hashKey = "Emeralda.catboxUserhash"
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: Self.draftsKey), let saved = try? JSONDecoder().decode([ListingDraft].self, from: data) { drafts = saved }
@@ -274,12 +273,6 @@ final class ListingStore {
 
     private func save() { UserDefaults.standard.set(try? JSONEncoder().encode(drafts), forKey: Self.draftsKey) }
     private func saveOptions() { UserDefaults.standard.set(try? JSONEncoder().encode(options), forKey: Self.optionsKey) }
-
-    /// The catbox userhash is optional and not secret enough for the Keychain, but kept out of synced data.
-    var userhash: String {
-        get { UserDefaults.standard.string(forKey: Self.hashKey) ?? "" }
-        set { UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespaces), forKey: Self.hashKey) }
-    }
 
     static func audPrice(listPriceUSD: Double?, marketUSD: Double?) -> Double? {
         let aud = CurrencyStore.shared.rates["AUD"] ?? 1.5
@@ -316,15 +309,16 @@ final class ListingStore {
         return draft
     }
 
-    // MARK: Photos on catbox.moe (like the Card Identifier)
+    // MARK: Photos, hosted by the user's own Cloudflare server (sync-server/)
 
-    private static let uploadedKey = "Emeralda.uploadedPhotos"
+    private static let uploadedKey = "Emeralda.hostedPhotos"
 
-    nonisolated static func upload(path: String, userhash: String) async throws -> String {
+    nonisolated static func upload(path: String, address: String, syncKey: String) async throws -> String {
         let url = URL(fileURLWithPath: path)
         let attributes = try FileManager.default.attributesOfItem(atPath: path)
         let key = "\(path)|\(attributes[.size] ?? 0)|\(Int((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0))"
-        if let done = (UserDefaults.standard.dictionary(forKey: uploadedKey) as? [String: String])?[key] { return done }
+        // The server deletes photos after 90 days; links are only reused while they have plenty of time left.
+        if let done = (UserDefaults.standard.dictionary(forKey: uploadedKey) as? [String: String])?[key], Self.daysOld(done) < 60 { return done }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw CardIndexError.notReady("Couldn’t open \(url.lastPathComponent)") }
         let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 1600,
                                                                     kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary)
@@ -333,38 +327,38 @@ final class ListingStore {
         }
         CGImageDestinationAddImage(dest, thumb, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
         CGImageDestinationFinalize(dest)
-        let name = String(url.deletingPathExtension().lastPathComponent.replacingOccurrences(of: #"[^\w.-]+"#, with: "_", options: .regularExpression).prefix(60)) + ".jpg"
+        guard let endpoint = URL(string: address + "/v1/photos") else { throw CardIndexError.notReady("The sync server address isn’t valid.") }
         var last = "upload failed"
         for attempt in 0..<3 {
-            let boundary = "----Emeralda\(UUID().uuidString)"
-            var body = Data()
-            func field(_ name: String, _ value: String) { body += Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8) }
-            field("reqtype", "fileupload")
-            if !userhash.isEmpty { field("userhash", userhash) }
-            body += Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"fileToUpload\"; filename=\"\(name)\"\r\nContent-Type: image/jpeg\r\n\r\n".utf8)
-            body += jpeg as Data
-            body += Data("\r\n--\(boundary)--\r\n".utf8)
-            var request = URLRequest(url: URL(string: "https://catbox.moe/user/api.php")!)
+            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(2 * attempt) * 1_000_000_000) }
+            var request = URLRequest(url: endpoint, timeoutInterval: 60)
             request.httpMethod = "POST"
-            request.timeoutInterval = 120
-            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-            request.setValue("EmeraldaTracker/1.0", forHTTPHeaderField: "User-Agent")
+            request.setValue("Bearer \(syncKey)", forHTTPHeaderField: "Authorization")
+            request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
             do {
-                let (data, response) = try await URLSession.shared.upload(for: request, from: body)
-                let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-                if (response as? HTTPURLResponse)?.statusCode == 200, text.hasPrefix("https://") {
+                let (data, response) = try await URLSession.shared.upload(for: request, from: jpeg as Data)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+                if status == 200, let link = answer["url"] as? String, link.hasPrefix("https://") {
                     var all = UserDefaults.standard.dictionary(forKey: uploadedKey) as? [String: String] ?? [:]
-                    all[key] = text
+                    all = all.filter { Self.daysOld($0.value) < 60 }
+                    all[key] = link
                     UserDefaults.standard.set(all, forKey: uploadedKey)
-                    return text
+                    return link
                 }
-                last = "catbox said: \(text.prefix(120))"
+                last = answer["error"] as? String ?? "HTTP \(status)"
+                if [400, 401, 404, 413, 501, 507].contains(status) { break }
             } catch {
                 last = error.localizedDescription
             }
-            try? await Task.sleep(nanoseconds: UInt64(2 + 3 * attempt) * 1_000_000_000)
         }
         throw CardIndexError.notReady(last)
+    }
+
+    /// Days since a photo went on the server (its link carries the day); 0 for links from anywhere else.
+    nonisolated static func daysOld(_ link: String) -> Int {
+        guard let range = link.range(of: #"/p/\d+-"#, options: .regularExpression), let day = Int(link[range].dropFirst(3).dropLast()) else { return 0 }
+        return Int(Date().timeIntervalSince1970 / 86400) - day
     }
 
     /// Uploads photos that aren't hosted yet and returns the CSV text plus any problems.
@@ -374,16 +368,23 @@ final class ListingStore {
         var problems: [String] = []
         var urls: [String: String] = [:]
         let paths = options.uploadPhotos ? Array(Set(drafts.flatMap(\.photoPaths))).sorted() : []
-        let hash = userhash
+        guard paths.isEmpty || SyncEngine.shared.photoHost != nil else {
+            return (nil, 0, ["Photos are hosted on your Cloudflare server. Turn on sync in Settings, then export again."])
+        }
         for (i, path) in paths.enumerated() {
+            guard let host = SyncEngine.shared.photoHost else { break }
             progress = "Uploading photos \(i + 1) of \(paths.count)…"
-            do { urls[path] = try await Self.upload(path: path, userhash: hash) } catch {
+            do { urls[path] = try await Self.upload(path: path, address: host.address, syncKey: host.key) } catch {
                 problems.append("\((path as NSString).lastPathComponent): \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
             }
         }
         var items: [EbayCSV.Item] = []
         for d in drafts {
-            let photos = d.photoURLs + d.photoPaths.compactMap { urls[$0] }
+            if options.uploadPhotos, d.photoPaths.contains(where: { urls[$0] == nil }) {
+                problems.append("\(d.name): its photos weren’t uploaded, left out")
+                continue
+            }
+            let photos = d.photoPaths.compactMap { urls[$0] } + d.photoURLs.filter { Self.daysOld($0) < 85 && !urls.values.contains($0) }
             guard let price = d.price else { problems.append("\(d.name): no price, left out"); continue }
             items.append(EbayCSV.Item(name: d.name, set: d.set, number: d.number, rarity: d.rarity, year: d.year, japanese: d.japanese, variant: d.variant,
                                       price: price, quantity: d.quantity, condition: d.condition, photos: photos))

@@ -161,7 +161,6 @@ private struct DraftRow: View {
 private struct ListingOptionsSheet: View {
     var onClose: () -> Void
     @State private var store = ListingStore.shared
-    @State private var hash = ListingStore.shared.userhash
 
     var body: some View {
         ScrollView {
@@ -186,11 +185,10 @@ private struct ListingOptionsSheet: View {
                 TextField("Intro", text: $store.options.intro, axis: .vertical).lineLimit(3...8).textFieldStyle(.roundedBorder)
                 Text("The condition line is added after this. <br> starts a new line.").font(.system(size: 11)).foregroundStyle(Theme.faint)
                 Eyebrow(text: "Photos")
-                Toggle("Upload photos to catbox.moe", isOn: $store.options.uploadPhotos)
-                SecureField("catbox userhash (optional)", text: $hash).textFieldStyle(.roundedBorder)
-                Text("eBay copies each photo from its link when it creates the listing. Each photo is uploaded once; the link is remembered and kept with the card.")
+                Toggle("Upload photos for the listings", isOn: $store.options.uploadPhotos)
+                Text("Hosted on your own Cloudflare server, so sync has to be on. eBay makes its own copy when it creates the listing, and the server deletes photos after 90 days.")
                     .font(.system(size: 11)).foregroundStyle(Theme.faint).fixedSize(horizontal: false, vertical: true)
-                HStack { Spacer(); Button("Done") { store.userhash = hash; onClose() }.buttonStyle(GoldButtonStyle()) }
+                HStack { Spacer(); Button("Done") { onClose() }.buttonStyle(GoldButtonStyle()) }
             }
             .font(.system(size: 13))
             .foregroundStyle(Theme.text)
